@@ -525,7 +525,7 @@ so the match is exactly ERC-8441's, and adds one hash per matched payment.
 A ciphertext addressed to someone else decapsulates without error, and opens nothing.
 3. **Domain separation.** `ss_3` and `k_pairwise` are outputs of one hash under different domain separators,
 so neither gives the other.
-Disclosing `ss_3`, as ERC-8441's methods return it, does not disclose the channel.
+Disclosing one payment's `ss_3`, for example to show an auditor that payment, does not disclose the channel.
 4. **Freshness.** A fresh `esk` and fresh encapsulation randomness give a fresh `(epk, ct, ss_pq)`, and with it a fresh key.
 The same `epk || ct` gives the same key.
 5. **Recoverability.** The scanner needs only its tracking key, its meta-address and the announcement.
