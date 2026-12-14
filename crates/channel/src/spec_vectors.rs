@@ -4,8 +4,11 @@
 //! this crate. The module sits under `src/` so it can reach the crate-private seams the
 //! expanded-key rows need (they start from a given `ss_pq`).
 
+use super::scheme3::{self, MetaAddress, Opening};
 use super::*;
+use pqsa_kem::{Kem, MlKem1024};
 use serde_json::Value;
+use sha3::Sha3_256;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -16,10 +19,8 @@ const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-1024-acvp.json");
 // V1-06 is withdrawn: §1 does not retry with a counter.
 const SECTION_1_CASES: &[&str] = &["V1-01", "V1-02", "V1-03", "V1-04", "V1-05", "V1-07"];
 const SECTION_2_CASES: &[&str] = &[
-    "V5-01", "V5-02", "V5-02a", "V5-03", "V5-04", "V5-05", "V5-06", "V5-06a", "V5-06b", "V5-06c",
-    "V5-07", "V5-08", "V5-08a", "V5-09", "V5-10", "V5-11", "V5-12", "V5-13", "V5-14", "V5-15",
-    "V5-16", "V5-17", "V5-18", "V5-19", "V5-20", "V5-21", "V5-22", "V5-23", "V5-24", "V5-25",
-    "V5-26",
+    "V5-01", "V5-02", "V5-03", "V5-04", "V5-05", "V5-06", "V5-07", "V5-08", "V5-09", "V5-10",
+    "V5-11", "V5-12", "V5-12a", "V5-12b", "V5-12c", "V5-13", "V5-14", "V5-15", "V5-16",
 ];
 
 fn parse(raw: &str) -> Value {
@@ -82,6 +83,12 @@ fn u64_field(v: &Value, key: &str) -> u64 {
         .unwrap_or_else(|| panic!("{key} is not a u64"))
 }
 
+fn bool_field(v: &Value, key: &str) -> bool {
+    obj(v, key)
+        .as_bool()
+        .unwrap_or_else(|| panic!("{key} is not a bool"))
+}
+
 fn u64_array(v: &Value, key: &str) -> Vec<u64> {
     obj(v, key)
         .as_array()
@@ -130,30 +137,20 @@ fn resized(bytes: &[u8], len: usize) -> Vec<u8> {
     out
 }
 
-fn v5_09() -> &'static Value {
-    obj(row(section_2(), "V5-09"), "expect")
+fn v5_10() -> &'static Value {
+    obj(row(section_2(), "V5-10"), "expect")
 }
 
-fn v5_09_seed() -> Vec<u8> {
-    hx(obj(row(section_2(), "V5-09"), "given"), "keygen_seed")
+fn v5_10_point(key: &str) -> CompressedPoint {
+    point(&hx(v5_10(), key))
 }
 
-fn v5_09_point(key: &str) -> CompressedPoint {
-    point(&hx(v5_09(), key))
-}
-
-/// `checkStealthAddress` (§2.10) with V5-09's keys.
-fn v5_09_check(stealth_address: &[u8; 20], ephemeral_pub_key: &[u8]) -> Result<bool, Error> {
-    erc5564::check_stealth_address(
-        stealth_address,
-        ephemeral_pub_key,
-        &hx(v5_09(), "tracking"),
-        &hx(v5_09(), "spending_pk"),
-    )
+fn v5_12_parts() -> &'static Value {
+    obj(obj(row(section_2(), "V5-12"), "given"), "parts")
 }
 
 fn channel_key_of(parts: &Value) -> Zeroizing<Bytes32> {
-    channel_key(
+    scheme3::channel_key(
         &b32(parts, "ss_ec"),
         &b32(parts, "ss_pq"),
         &point(&hx(parts, "epk")),
@@ -161,60 +158,80 @@ fn channel_key_of(parts: &Value) -> Zeroizing<Bytes32> {
         &point(&hx(parts, "viewing_pk_ec")),
         &hx(parts, "ek"),
     )
-    .expect("V5-06 parts have the right lengths")
+    .expect("V5-12 parts have the right lengths")
 }
 
-fn v5_06_parts() -> &'static Value {
-    obj(obj(row(section_2(), "V5-06"), "given"), "parts")
-}
-
-/// A book holding V5-06's channel, just admitted: `h = 0`.
-fn v5_06_book() -> (ScannerChannels, Zeroizing<Bytes32>) {
-    let k = channel_key_of(v5_06_parts());
+/// A book holding V5-12's channel, just opened: `h = 0`.
+fn v5_12_book() -> (ScannerChannels, Zeroizing<Bytes32>) {
+    let k = channel_key_of(v5_12_parts());
     let mut book = ScannerChannels::default();
-    assert!(book.retain(&k, v5_09_point("spending_pk")));
+    assert!(book.open(&k, v5_10_point("spending_pk")));
     (book, k)
 }
 
 fn memo(v: &Value) -> Memo {
     let (addr, metadata) = (address(v, "stealthAddress"), hx(v, "metadata"));
-    match Announcement::from_bytes(&addr, &[], &metadata).expect("a memo") {
-        Announcement::Memo(m) => m,
-        Announcement::FirstContact(_) => panic!("not a memo"),
-    }
+    Memo::from_bytes(&addr, &[], &metadata).expect("a memo")
 }
 
-fn first_contact(v: &Value, addr: &[u8; 20]) -> FirstContact {
-    match Announcement::from_bytes(addr, &hx(v, "ephemeralPubKey"), &hx(v, "metadata"))
-        .expect("a first contact")
-    {
-        Announcement::FirstContact(fc) => fc,
-        Announcement::Memo(_) => panic!("not a first contact"),
-    }
+fn opening(v: &Value, addr: &[u8; 20]) -> Opening {
+    assert_eq!(u64_field(v, "schemeId"), scheme3::SCHEME_ID);
+    Opening::from_event(
+        scheme3::SCHEME_ID,
+        addr,
+        &hx(v, "ephemeralPubKey"),
+        &hx(v, "metadata"),
+    )
+    .expect("an opening")
 }
 
-/// The channel key for an expanded-key recipient row: the ECDH half from V5-09's viewing key,
-/// the KEM half from the row's given `ss_pq`, which is NIST's.
-fn expanded_recipient_key(
-    given: &Value,
-    expect: &Value,
-    fc: &FirstContact,
-    nist: &Value,
-) -> Zeroizing<Bytes32> {
-    let ss_pq = b32(expect, "ss_pq");
-    assert_eq!(ss_pq.as_slice(), hx(nist, "k"), "ss_pq is NIST's");
-    assert_eq!(fc.ct(), hx(nist, "c"), "ct is NIST's");
-    let ek = acvp_ek_of_expanded_dk(nist);
-    assert_eq!(ek, hx(given, "ek"));
-    let viewing_ec = b32(given, "viewing_ec");
-    let viewing = point(&hx(given, "viewing_pk_ec"));
-    assert_eq!(pqsa_ec::public_point(&viewing_ec), Ok(viewing));
-    assert_eq!(viewing, v5_09_point("viewing_pk_ec"));
-    let ss_ec = pqsa_ec::ecdh(&viewing_ec, &fc.epk).expect("valid scalar and point");
-    assert_eq!(encode(&*ss_ec), s(expect, "ss_ec"));
-    let k = channel_key(&ss_ec, &ss_pq, &fc.epk, fc.ct(), &viewing, &ek).unwrap();
-    assert_eq!(encode(&*k), s(expect, "k_pairwise"));
-    k
+/// `scheme3::admit` for a recipient whose KEM key exists only in expanded form: the ECDH half
+/// from V5-10's viewing key, the KEM half from the row's given `ss_pq`, which is NIST's.
+struct ExpandedRecipient {
+    ss_ec: Bytes32,
+    ss_pq: Bytes32,
+    viewing: CompressedPoint,
+    ek: Vec<u8>,
+    spending: CompressedPoint,
+}
+
+impl ExpandedRecipient {
+    fn of(given: &Value, expect: &Value, op: &Opening, nist: &Value) -> Self {
+        let ss_pq = b32(expect, "ss_pq");
+        assert_eq!(ss_pq.as_slice(), hx(nist, "k"), "ss_pq is NIST's");
+        assert_eq!(op.ct(), hx(nist, "c"), "ct is NIST's");
+        let ek = acvp_ek_of_expanded_dk(nist);
+        assert_eq!(ek, hx(given, "ek"));
+        let viewing_ec = b32(given, "viewing_ec");
+        let viewing = point(&hx(given, "viewing_pk_ec"));
+        assert_eq!(pqsa_ec::public_point(&viewing_ec), Ok(viewing));
+        assert_eq!(viewing, v5_10_point("viewing_pk_ec"));
+        let ss_ec = pqsa_ec::ecdh(&viewing_ec, &op.epk).expect("valid scalar and point");
+        assert_eq!(encode(&*ss_ec), s(expect, "ss_ec"));
+        Self {
+            ss_ec: *ss_ec,
+            ss_pq,
+            viewing,
+            ek,
+            spending: point(&hx(given, "spending_pk")),
+        }
+    }
+
+    fn matches(&self, op: &Opening) -> Option<Match> {
+        scheme3::match_secrets(
+            &self.ss_ec,
+            &self.ss_pq,
+            op,
+            &self.viewing,
+            &self.ek,
+            &self.spending,
+        )
+    }
+
+    fn admit(&self, book: &mut ScannerChannels, op: &Opening) -> Option<Match> {
+        let m = self.matches(op)?;
+        book.open(&m.channel_key, self.spending).then_some(m)
+    }
 }
 
 fn vector_ids(doc: &Value) -> BTreeSet<&str> {
@@ -292,434 +309,17 @@ fn v1_07_view_tag_byte() {
     }
 }
 
-// --- §2: keys ------------------------------------------------------------
+// --- §2: the channel, from a key --------------------------------------------
 
 #[test]
-fn v5_01_keygen_length() {
-    let given = obj(row(section_2(), "V5-01"), "given");
-    let seed = v5_09_seed();
-    for length in u64_array(given, "lengths") {
-        let length = usize::try_from(length).unwrap();
-        let candidate = hx(obj(given, "seeds"), &length.to_string());
-        assert_eq!(candidate.as_slice(), &seed[..length]);
-        assert_eq!(
-            keygen(&candidate).is_ok(),
-            length == KEYGEN_SEED_BYTES,
-            "{length}"
-        );
-    }
-}
-
-#[test]
-fn v5_02_delegation_components() {
-    let given = obj(row(section_2(), "V5-02"), "given");
-    let spending = hx(given, "spending_seed");
-    let planted = obj(given, "delegated_objects_by_component");
-    for name in ["viewing_ec_seed", "d", "z"] {
-        let seed = [spending.as_slice(), &hx(planted, name)].concat();
-        assert!(
-            matches!(keygen(&seed), Err(Error::SpendingKeyDelegated)),
-            "{name}"
-        );
-    }
-    let clean = obj(row(section_2(), "V5-02a"), "given");
-    let seed = [hx(clean, "spending_seed"), hx(clean, "delegated")].concat();
-    keygen(&seed).expect("positive control");
-}
-
-#[test]
-fn v5_03_v5_11_v5_12_meta_address_decoding() {
-    let v3 = obj(row(section_2(), "V5-03"), "given");
-    assert!(MetaAddress::from_bytes(&hx(v3, "meta_address")).is_none());
-
-    let v11 = obj(row(section_2(), "V5-11"), "given");
-    for (len, ok) in [(1633, false), (1634, true), (1635, false)] {
-        let bytes = hx(obj(v11, "meta_addresses"), &len.to_string());
-        assert_eq!(MetaAddress::from_bytes(&bytes).is_some(), ok, "{len}");
-    }
-
-    let v12 = obj(row(section_2(), "V5-12"), "given");
-    assert!(MetaAddress::from_bytes(&hx(v12, "meta_address_nonpoint")).is_none());
-    assert!(MetaAddress::from_bytes(&hx(v12, "meta_address_valid")).is_some());
-}
-
-#[test]
-fn v5_09_keygen_matches_nist_ek() {
-    let (meta, master, tracking) = keygen(&v5_09_seed()).unwrap();
-    let expect = v5_09();
-    assert_eq!(encode(&meta.to_bytes()), s(expect, "meta_address"));
-    assert_eq!(encode(meta.spending.as_bytes()), s(expect, "spending_pk"));
-    assert_eq!(
-        encode(meta.viewing_ec.as_bytes()),
-        s(expect, "viewing_pk_ec")
-    );
-    assert_eq!(encode(&*tracking.to_bytes()), s(expect, "tracking"));
-    assert_eq!(encode(&*master.spending_seed), s(expect, "master"));
-    let kem_seed = &v5_09_seed()[64..];
-    let nist = obj(acvp(), "keygen")
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| [hx(c, "d"), hx(c, "z")].concat() == kem_seed)
-        .expect("an ACVP keygen case");
-    assert_eq!(meta.ek(), hx(nist, "ek").as_slice(), "ek is NIST's");
-}
-
-#[test]
-fn v5_10_scalars() {
-    let seeds = obj(obj(row(section_2(), "V5-10"), "given"), "seeds");
-    for (name, ok) in [
-        ("spending_seed_0", false),
-        ("spending_seed_n", false),
-        ("spending_seed_n_minus_1", true),
-        ("viewing_ec_seed_0", false),
-    ] {
-        let r = keygen(&hx(seeds, name));
-        assert_eq!(r.is_ok(), ok, "{name}");
-        if !ok {
-            assert!(matches!(r, Err(Error::NoValidScalar)), "{name}");
-        }
-    }
-}
-
-// --- §1.1 and §2.4: the channel key ---------------------------------------
-
-#[test]
-fn v5_04_ecdh_is_the_x_coordinate() {
-    let v = row(section_2(), "V5-04");
-    let given = obj(v, "given");
-    let ss_ec = pqsa_ec::ecdh(&b32(given, "esk"), &point(&hx(given, "viewing_pk_ec"))).unwrap();
-    assert_eq!(encode(&*ss_ec), s(obj(v, "expect"), "ss_ec"));
-}
-
-#[test]
-fn v5_05_v5_06_the_channel_key() {
-    let v5 = row(section_2(), "V5-05");
-    let given = obj(v5, "given");
-    assert_eq!(s(given, "domain_separator").as_bytes(), DS_CHANNEL);
-    let direct: Bytes32 = Sha3_256::digest([DS_CHANNEL, &hx(given, "ikm")].concat()).into();
-    assert_eq!(encode(&direct), s(obj(v5, "expect"), "k_pairwise"));
-
-    let v6 = row(section_2(), "V5-06");
-    let k = channel_key_of(v5_06_parts());
-    assert_eq!(encode(&*k), s(obj(v6, "expect"), "k_pairwise"));
-    assert_eq!(*k, direct);
-    let wrong = obj(v6, "wrong");
-    assert_ne!(encode(&*k), s(wrong, "three_field_form"));
-    assert_ne!(encode(&*k), s(wrong, "kem_only"));
-
-    // The parts are what they say: epk = esk·G, ss_ec = ECDH(esk, viewing_pk_ec).x, and
-    // (ct, ss_pq) = Encaps_internal(ek, m) for NIST's case.
-    let g = obj(v6, "given");
-    let parts = v5_06_parts();
-    let esk = b32(g, "esk");
-    assert_eq!(pqsa_ec::public_point(&esk), Ok(point(&hx(parts, "epk"))));
-    let nist = acvp_case("encapsulation", u64_field(g, "acvp_encapsulation_tcId"));
-    let (ct, ss_pq) =
-        MlKem1024::encapsulate(&hx(parts, "ek"), &hex::decode(s(g, "m")).unwrap()).unwrap();
-    assert_eq!(ct, hx(nist, "c"));
-    assert_eq!(encode(&*ss_pq), s(parts, "ss_pq"));
-}
-
-#[test]
-fn v5_06a_06b_07_every_public_input_is_bound() {
-    let parts = v5_06_parts();
-    let k = |epk: &[u8], ct: &[u8], vpk: &[u8]| {
-        channel_key(
-            &b32(parts, "ss_ec"),
-            &b32(parts, "ss_pq"),
-            &point(epk),
-            ct,
-            &point(vpk),
-            &hx(parts, "ek"),
-        )
-        .unwrap()
-    };
-    let (epk, ct, vpk) = (
-        hx(parts, "epk"),
-        hx(parts, "ct"),
-        hx(parts, "viewing_pk_ec"),
-    );
-
-    let a = obj(row(section_2(), "V5-06a"), "given");
-    let ea = obj(row(section_2(), "V5-06a"), "expect");
-    assert_eq!(encode(&*k(&epk, &hx(a, "ct_a"), &vpk)), s(ea, "k_a"));
-    assert_eq!(encode(&*k(&epk, &hx(a, "ct_b"), &vpk)), s(ea, "k_b"));
-    assert_ne!(s(ea, "k_a"), s(ea, "k_b"));
-
-    let b = obj(row(section_2(), "V5-06b"), "given");
-    let eb = obj(row(section_2(), "V5-06b"), "expect");
-    assert_eq!(
-        pqsa_ec::public_point(&b32(b, "viewing_ec_b")),
-        Ok(point(&hx(b, "viewing_pk_ec_b")))
-    );
-    assert_eq!(
-        encode(&*k(&epk, &ct, &hx(b, "viewing_pk_ec_b"))),
-        s(eb, "k_b")
-    );
-    assert_ne!(s(eb, "k_a"), s(eb, "k_b"));
-
-    let c = obj(row(section_2(), "V5-07"), "given");
-    let ec = obj(row(section_2(), "V5-07"), "expect");
-    let flipped = hx(c, "epk_parity_flipped");
-    assert_eq!(flipped[1..], epk[1..]);
-    assert_eq!(encode(&*k(&flipped, &ct, &vpk)), s(ec, "k_b"));
-    assert_ne!(s(ec, "k_a"), s(ec, "k_b"));
-}
-
-#[test]
-fn v5_06c_an_erc8441_announcement_is_not_a_first_contact() {
-    let v = row(section_2(), "V5-06c");
-    let given = obj(v, "given");
-    let expect = obj(v, "expect");
-    let parts = v5_06_parts();
-    let s3 = hybrid_combine(
-        s(given, "erc8441_domain_separator").as_bytes(),
-        &b32(parts, "ss_ec"),
-        &b32(parts, "ss_pq"),
-        &point(&hx(parts, "epk")),
-        &hx(parts, "ct"),
-        &point(&hx(parts, "viewing_pk_ec")),
-        &hx(parts, "ek"),
-    )
-    .unwrap();
-    assert_eq!(encode(&*s3), s(expect, "erc8441_ss"));
-    let k = channel_key_of(parts);
-    assert_eq!(encode(&*k), s(expect, "k_pairwise"));
-    assert_ne!(*k, *s3);
-
-    let ann = obj(given, "erc8441_announcement");
-    let fc = first_contact(ann, &address(ann, "stealthAddress"));
-    let spending = v5_09_point("spending_pk");
-    let (tag, addr) = payment_at(&k, 0, &spending).unwrap();
-    assert_eq!(encode(&tag), s(expect, "schemeId_5_view_tag_at_counter_0"));
-    assert_eq!(encode(&addr), s(expect, "schemeId_5_address_at_counter_0"));
-    assert!(counter_zero_match(k, &spending, &fc).is_none());
-    assert!(s(expect, "outcome_under_schemeId_5").starts_with("skip"));
-}
-
-// --- §3: the wire --------------------------------------------------------
-
-#[test]
-fn v5_08_first_contact_wire() {
-    let v = row(section_2(), "V5-08");
-    let given = obj(v, "given");
-    let expect = obj(v, "expect");
-    let k = Zeroizing::new(b32(given, "k_pairwise"));
-    let (tag, addr) = payment_at(&k, 0, &point(&hx(given, "spending_pk"))).unwrap();
-    let fc = FirstContact::new(point(&hx(given, "epk")), hx(given, "ct"), tag, addr).unwrap();
-    let (a, e, m) = Announcement::FirstContact(fc).to_bytes();
-    assert_eq!(encode(&a), s(expect, "stealthAddress"));
-    assert_eq!(encode(&e), s(expect, "ephemeralPubKey"));
-    assert_eq!(encode(&m), s(expect, "metadata"));
-    assert_eq!(e.len() as u64, u64_field(expect, "ephemeralPubKey_bytes"));
-    assert_eq!(
-        (e.len() + m.len()) as u64,
-        u64_field(expect, "payload_bytes")
-    );
-    // ct || epk has the right length and is a skip: its first 33 bytes are not a point here.
-    let swapped = hx(obj(v, "wrong"), "ct_then_epk");
-    assert_eq!(swapped.len(), EPHEMERAL_PUB_KEY_BYTES);
-}
-
-#[test]
-fn v5_08a_view_tag_is_metadata_0() {
-    let v = row(section_2(), "V5-08a");
-    let given = obj(v, "given");
-    let epk = hx(given, "ephemeralPubKey");
-    for key in ["metadata_view_tag_only", "metadata_with_token_block"] {
-        let parsed = Announcement::from_bytes(&[0; 20], &epk, &hx(given, key)).expect(key);
-        let Announcement::FirstContact(fc) = parsed else {
-            panic!("{key}")
-        };
-        assert_eq!(
-            encode(&fc.view_tag),
-            s(obj(v, "expect"), "view_tag_at_index_0")
-        );
-    }
-}
-
-#[test]
-fn v5_15_announcement_shape() {
-    let sec = section_2();
-    let given = obj(row(sec, "V5-15"), "given");
-    let honest_epk = hx(obj(row(sec, "V5-08"), "expect"), "ephemeralPubKey");
-    let honest_md = hx(obj(row(sec, "V5-08"), "expect"), "metadata");
-    for epk_len in u64_array(given, "ephemeralPubKey_lengths") {
-        for md_len in u64_array(given, "metadata_lengths") {
-            let epk = hx(obj(given, "ephemeralPubKeys"), &epk_len.to_string());
-            let md = hx(obj(given, "metadatas"), &md_len.to_string());
-            let (epk_len, md_len) = (epk_len as usize, md_len as usize);
-            assert_eq!(epk, resized(&honest_epk, epk_len));
-            assert_eq!(md, resized(&honest_md, md_len));
-            let parsed = Announcement::from_bytes(&[0; 20], &epk, &md);
-            let want = match (md_len, epk_len) {
-                (0, _) => "skip",
-                (_, 0) => "memo",
-                (_, EPHEMERAL_PUB_KEY_BYTES) => "first contact",
-                _ => "skip",
-            };
-            let got = match parsed {
-                None => "skip",
-                Some(Announcement::Memo(_)) => "memo",
-                Some(Announcement::FirstContact(_)) => "first contact",
-            };
-            assert_eq!(got, want, "ephemeralPubKey {epk_len} metadata {md_len}");
-            assert_eq!(v5_09_check(&[0; 20], &epk), Ok(false), "{epk_len}");
-        }
-    }
-}
-
-#[test]
-fn v5_18_a_non_point_epk_is_a_skip() {
-    let given = obj(row(section_2(), "V5-18"), "given");
-    let metadata = hx(given, "metadata");
-    let honest = hx(given, "honest_ephemeralPubKey");
-    assert!(Announcement::from_bytes(&[0; 20], &honest, &metadata).is_some());
-    let entries = obj(given, "ephemeralPubKeys").as_object().unwrap();
-    assert_eq!(entries.len(), 5);
-    for (name, field) in entries {
-        let field = hex::decode(field.as_str().unwrap()).unwrap();
-        assert_eq!(field.len(), EPHEMERAL_PUB_KEY_BYTES, "{name}");
-        assert!(
-            Announcement::from_bytes(&[0; 20], &field, &metadata).is_none(),
-            "{name}"
-        );
-        assert_eq!(v5_09_check(&[0; 20], &field), Ok(false), "{name}");
-    }
-}
-
-// --- §1, §2.8: the stealth key pair ---------------------------------------
-
-#[test]
-fn v5_13_v5_16_stealth_key_pair_and_address() {
-    let v = row(section_2(), "V5-16");
-    let given = obj(v, "given");
-    let expect = obj(v, "expect");
-    let ss_0 = b32(given, "ss_0");
-    let h = offset_of(&ss_0).unwrap();
-    assert_eq!(encode(&*h), s(expect, "H_ss_0"));
-    let spending = point(&hx(given, "spending_pk"));
-    let stealth = pqsa_ec::add_points(&spending, &pqsa_ec::public_point(&h).unwrap()).unwrap();
-    assert_eq!(encode(stealth.as_bytes()), s(expect, "stealth_pk"));
-    let sk = pqsa_ec::add_scalars(&b32(given, "spending_sk"), &h).unwrap();
-    assert_eq!(encode(&*sk), s(expect, "stealth_sk"));
-    assert_eq!(pqsa_ec::public_point(&sk), Ok(stealth));
-    assert_eq!(encode(&pqsa_ec::address_of(&stealth)), s(expect, "address"));
-    let near = obj(expect, "near_n");
-    let near_sk = pqsa_ec::add_scalars(&b32(given, "spending_sk_near_n"), &h).unwrap();
-    assert_eq!(encode(&*near_sk), s(near, "stealth_sk"));
-    assert_eq!(
-        encode(pqsa_ec::public_point(&near_sk).unwrap().as_bytes()),
-        s(near, "stealth_pk")
-    );
-    let master = Master {
-        spending_seed: Zeroizing::new(b32(given, "spending_sk")),
-    };
-    let m = Match {
-        stealth_address: address(expect, "address"),
-        shared_secret: Zeroizing::new(ss_0),
-        counter: 0,
-        channel_key: Zeroizing::new([0; 32]),
-    };
-    assert_eq!(
-        spend_key_bytes(&spend_key(&master, &m).unwrap()),
-        sk.as_slice()
-    );
-
-    let v13 = row(section_2(), "V5-13");
-    let g13 = obj(v13, "given");
-    let e13 = obj(v13, "expect");
-    let p13 = point(&hx(g13, "stealth_pk_compressed"));
-    assert_eq!(p13, stealth);
-    assert_eq!(encode(&pqsa_ec::address_of(&p13)), s(e13, "address"));
-    let w13 = obj(v13, "wrong");
-    for key in [
-        "keccak_of_compressed",
-        "keccak_with_0x04_prefix",
-        "first_20_bytes_not_last_20",
-    ] {
-        assert_ne!(s(e13, "address"), s(w13, key));
-    }
-}
-
-// --- §2.6: first contacts against an expanded-key recipient -----------------
-
-#[test]
-fn v5_14_a_tag_mismatch_retains_nothing() {
-    let v = row(section_2(), "V5-14");
-    let given = obj(v, "given");
-    let expect = obj(v, "expect");
-    let nist = acvp_case("decapsulation", u64_field(given, "acvp_decapsulation_tcId"));
-    assert_eq!(s(nist, "reason"), s(given, "acvp_reason"));
-    let fcg = obj(given, "first_contact");
-    let fc = first_contact(fcg, &address(fcg, "stealthAddress"));
-    let k = expanded_recipient_key(given, expect, &fc, nist);
-    let ss_0 = payment_secret(&k, 0);
-    assert_eq!(encode(&*ss_0), s(expect, "ss_0"));
-    let derived = view_tag_of(&ss_0);
-    assert_eq!(encode(&derived), s(expect, "derived_view_tag"));
-    assert_ne!(fc.view_tag, derived);
-
-    let spending = point(&hx(given, "spending_pk"));
-    let mut book = ScannerChannels::default();
-    assert!(counter_zero_match(k.clone(), &spending, &fc).is_none());
-    assert!(book.is_empty(), "skip, and no channel is retained");
-
-    let mut corrected = fc.clone();
-    corrected.view_tag = derived;
-    let m = counter_zero_match(k.clone(), &spending, &corrected).expect("positive control");
-    assert!(book.retain(&m.channel_key, spending));
-    assert_eq!((m.counter, book.len()), (0, 1));
-}
-
-#[test]
-fn v5_17_the_address_decides_a_first_contact() {
-    let v = row(section_2(), "V5-17");
-    let given = obj(v, "given");
-    let expect = obj(v, "expect");
-    let nist = acvp_case("decapsulation", u64_field(given, "acvp_decapsulation_tcId"));
-    let fcg = obj(given, "first_contact");
-    let honest = first_contact(fcg, &address(given, "stealthAddress_honest"));
-    let lie = first_contact(fcg, &address(given, "stealthAddress_lie"));
-    let k = expanded_recipient_key(given, expect, &honest, nist);
-    let ss_0 = payment_secret(&k, 0);
-    assert_eq!(encode(&*ss_0), s(expect, "ss_0"));
-    assert_eq!(encode(&view_tag_of(&ss_0)), s(expect, "view_tag"));
-    assert_eq!(lie.view_tag, honest.view_tag, "the tag passes in both");
-
-    let spending = point(&hx(given, "spending_pk"));
-    assert!(counter_zero_match(k.clone(), &spending, &lie).is_none());
-    let m = counter_zero_match(k, &spending, &honest).expect("honest");
-    assert_eq!(encode(&m.stealth_address), s(expect, "address"));
-}
-
-#[test]
-fn v5_19_an_ek_failing_the_key_check_is_an_error() {
-    let given = obj(row(section_2(), "V5-19"), "given");
-    let bad = MetaAddress::from_bytes(&hx(given, "meta_address_invalid_ek")).expect("points ok");
-    let good = MetaAddress::from_bytes(&hx(given, "meta_address_valid_ek")).expect("points ok");
-    let seed = [[0x22u8; 32], [0x44u8; 32]].concat();
-    assert!(matches!(open(&bad, &seed), Err(Error::Kem)));
-    assert!(matches!(open_random(&bad), Err(Error::Kem)));
-    open(&good, &seed).expect("a valid ek encapsulates");
-    assert_eq!(
-        erc5564::generate_stealth_address(&hx(given, "meta_address_invalid_ek")).err(),
-        Some(Error::Kem)
-    );
-}
-
-// --- §2.5, §2.6: the channel ----------------------------------------------
-
-#[test]
-fn v5_20_payment_secrets() {
-    let v = row(section_2(), "V5-20");
+fn v5_01_payment_secrets() {
+    let v = row(section_2(), "V5-01");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     let k = b32(given, "k_pairwise");
     assert_eq!(
         encode(&k),
-        s(obj(row(section_2(), "V5-06"), "expect"), "k_pairwise")
+        s(obj(row(section_2(), "V5-12"), "expect"), "k_pairwise")
     );
     for c in str_array(given, "counters") {
         let ss = payment_secret(&k, c.parse::<u128>().expect("decimal"));
@@ -741,44 +341,141 @@ fn v5_20_payment_secrets() {
 }
 
 #[test]
-fn v5_21_v5_22_counter_0_and_memos() {
-    let v21 = row(section_2(), "V5-21");
-    let k = Zeroizing::new(b32(obj(v21, "given"), "k_pairwise"));
-    let spending = point(&hx(obj(v21, "given"), "spending_pk"));
-    let (tag, addr) = payment_at(&k, 0, &spending).unwrap();
-    let e21 = obj(v21, "expect");
-    assert_eq!(encode(&tag), s(e21, "view_tag"));
-    assert_eq!(encode(&addr), s(e21, "stealthAddress"));
-    assert_eq!(encode(&*payment_secret(&k, 0)), s(e21, "ss_0"));
-
-    // A sender whose channel this is pays counters 1, 2, 3 as V5-22's memos.
-    let mut sender = SenderChannel {
-        k_pairwise: k.clone(),
-        spending,
-        next: 1,
-    };
-    let v22 = row(section_2(), "V5-22");
-    for want in obj(obj(v22, "expect"), "memos").as_array().unwrap() {
-        let m = sender.pay().unwrap();
-        let (a, e, md) = Announcement::Memo(m).to_bytes();
+fn v5_02_memos_start_at_counter_1() {
+    let v = row(section_2(), "V5-02");
+    let given = obj(v, "given");
+    let k = Zeroizing::new(b32(given, "k_pairwise"));
+    let spending = point(&hx(given, "spending_pk"));
+    let mut sender = SenderChannel::new(k.clone(), spending);
+    for want in obj(obj(v, "expect"), "memos").as_array().unwrap() {
+        assert_eq!(
+            sender.next_counter(),
+            u128::from(u64_field(want, "counter"))
+        );
+        let (a, e, md) = sender.pay().unwrap().to_bytes();
         assert_eq!(encode(&a), s(want, "stealthAddress"));
         assert_eq!(encode(&e), s(want, "ephemeralPubKey"));
         assert_eq!(encode(&md), s(want, "metadata"));
         assert_eq!(
             md.len() as u64,
-            u64_field(obj(v22, "expect"), "payload_bytes")
+            u64_field(obj(v, "expect"), "payload_bytes")
         );
     }
-    let at0 = obj(obj(v22, "wrong"), "memo_at_counter_0");
-    assert_eq!(s(at0, "stealthAddress"), s(e21, "stealthAddress"));
+    // Counter 0 is never a memo: a scanner holding the channel does not try it.
+    let at0 = obj(obj(v, "wrong"), "memo_at_counter_0");
+    let (tag0, addr0) = payment_at(&k, 0, &spending).unwrap();
+    assert_eq!(encode(&tag0), s(at0, "metadata"));
+    assert_eq!(encode(&addr0), s(at0, "stealthAddress"));
+    let mut book = ScannerChannels::default();
+    assert!(book.open(&k, spending));
+    assert!(book.match_memo(&memo(at0)).is_none());
 }
 
 #[test]
-fn v5_23_the_window() {
-    let v = row(section_2(), "V5-23");
+fn v5_03_v5_04_stealth_key_pair_and_address() {
+    let v = row(section_2(), "V5-03");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    let ss_1 = b32(given, "ss_1");
+    assert_eq!(
+        encode(&ss_1),
+        s(
+            obj(obj(row(section_2(), "V5-01"), "expect"), "ss_by_counter"),
+            "1"
+        )
+    );
+    let h = offset_of(&ss_1).unwrap();
+    assert_eq!(encode(&*h), s(expect, "H_ss_1"));
+    let spending = point(&hx(given, "spending_pk"));
+    let stealth = pqsa_ec::add_points(&spending, &pqsa_ec::public_point(&h).unwrap()).unwrap();
+    assert_eq!(encode(stealth.as_bytes()), s(expect, "stealth_pk"));
+    let sk = pqsa_ec::add_scalars(&b32(given, "spending_sk"), &h).unwrap();
+    assert_eq!(encode(&*sk), s(expect, "stealth_sk"));
+    assert_eq!(pqsa_ec::public_point(&sk), Ok(stealth));
+    assert_eq!(encode(&pqsa_ec::address_of(&stealth)), s(expect, "address"));
+    let near = obj(expect, "near_n");
+    let near_sk = pqsa_ec::add_scalars(&b32(given, "spending_sk_near_n"), &h).unwrap();
+    assert_eq!(encode(&*near_sk), s(near, "stealth_sk"));
+    assert_eq!(
+        encode(pqsa_ec::public_point(&near_sk).unwrap().as_bytes()),
+        s(near, "stealth_pk")
+    );
+    let master = Master {
+        spending_seed: Zeroizing::new(b32(given, "spending_sk")),
+    };
+    let m = Match {
+        stealth_address: address(expect, "address"),
+        shared_secret: Zeroizing::new(ss_1),
+        counter: 1,
+        channel_key: Zeroizing::new([0; 32]),
+    };
+    assert_eq!(
+        spend_key_bytes(&spend_key(&master, &m).unwrap()),
+        sk.as_slice()
+    );
+
+    let v4 = row(section_2(), "V5-04");
+    let g4 = obj(v4, "given");
+    let e4 = obj(v4, "expect");
+    let p4 = point(&hx(g4, "stealth_pk_compressed"));
+    assert_eq!(p4, stealth);
+    assert_eq!(encode(&pqsa_ec::address_of(&p4)), s(e4, "address"));
+    let w4 = obj(v4, "wrong");
+    for key in [
+        "keccak_of_compressed",
+        "keccak_with_0x04_prefix",
+        "first_20_bytes_not_last_20",
+    ] {
+        assert_ne!(s(e4, "address"), s(w4, key));
+    }
+}
+
+#[test]
+fn v5_05_a_memo_is_the_only_shape() {
+    let given = obj(row(section_2(), "V5-05"), "given");
+    let parts = v5_12_parts();
+    let epk_ct = [hx(parts, "epk"), hx(parts, "ct")].concat();
+    let tag1 = hx(
+        &obj(obj(row(section_2(), "V5-02"), "expect"), "memos")[0],
+        "metadata",
+    );
+    for epk_len in u64_array(given, "ephemeralPubKey_lengths") {
+        for md_len in u64_array(given, "metadata_lengths") {
+            let epk = hx(obj(given, "ephemeralPubKeys"), &epk_len.to_string());
+            let md = hx(obj(given, "metadatas"), &md_len.to_string());
+            let (epk_len, md_len) = (epk_len as usize, md_len as usize);
+            assert_eq!(epk, resized(&epk_ct, epk_len));
+            assert_eq!(md, resized(&tag1, md_len));
+            let want = epk_len == 0 && md_len > 0;
+            assert_eq!(
+                Memo::from_event(SCHEME_ID, &[0; 20], &epk, &md).is_some(),
+                want,
+                "ephemeralPubKey {epk_len} metadata {md_len}"
+            );
+        }
+    }
+}
+
+#[test]
+fn v5_06_view_tag_at_index_0() {
+    let v = row(section_2(), "V5-06");
+    let given = obj(v, "given");
+    let addr = address(given, "stealthAddress");
+    for key in ["metadata_view_tag_only", "metadata_with_token_block"] {
+        let m = Memo::from_bytes(&addr, &[], &hx(given, key)).expect(key);
+        assert_eq!(
+            encode(&m.view_tag),
+            s(obj(v, "expect"), "view_tag_at_index_0")
+        );
+    }
+}
+
+#[test]
+fn v5_07_the_window() {
+    let v = row(section_2(), "V5-07");
     let given = obj(v, "given");
     assert_eq!(u64_field(given, "SCAN_LOOKAHEAD"), SCAN_LOOKAHEAD as u64);
-    let (mut book, _k) = v5_06_book();
+    let (mut book, _k) = v5_12_book();
     let outcomes = str_array(obj(v, "expect"), "outcomes");
     let memos = obj(given, "memos_in_order").as_array().unwrap();
     assert_eq!(memos.len(), outcomes.len());
@@ -797,10 +494,9 @@ fn v5_23_the_window() {
 }
 
 #[test]
-fn v5_24_the_address_decides_a_memo() {
-    let v = row(section_2(), "V5-24");
-    let given = obj(v, "given");
-    let (mut book, _k) = v5_06_book();
+fn v5_08_the_address_decides_a_memo() {
+    let given = obj(row(section_2(), "V5-08"), "given");
+    let (mut book, _k) = v5_12_book();
     assert!(book.match_memo(&memo(obj(given, "memo_lie"))).is_none());
     assert_eq!(book.iter().next().unwrap().highest_counter(), 0);
     assert_eq!(
@@ -812,64 +508,277 @@ fn v5_24_the_address_decides_a_memo() {
 }
 
 #[test]
-fn v5_25_a_replayed_first_contact() {
-    let v = row(section_2(), "V5-25");
+fn v5_09_the_registry_entry() {
+    let v = row(section_2(), "V5-09");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
-    let v17 = row(section_2(), "V5-17");
-    let nist = acvp_case(
-        "decapsulation",
-        u64_field(obj(v17, "given"), "acvp_decapsulation_tcId"),
-    );
-    let fcg = obj(given, "first_contact");
-    let fc = first_contact(fcg, &address(fcg, "stealthAddress"));
-    let k = expanded_recipient_key(obj(v17, "given"), obj(v17, "expect"), &fc, nist);
-    assert_eq!(encode(&*k), s(expect, "k_pairwise"));
-    let spending = v5_09_point("spending_pk");
+    let base = u64_field(given, "base_scheme");
+    assert_eq!(base, scheme3::SCHEME_ID);
+    let entries = obj(given, "entries").as_object().expect("an object");
+    assert_eq!(entries.len(), 8);
+    for (name, entry) in entries {
+        let entry = hex::decode(entry.as_str().expect("hex")).expect("hex");
+        assert_eq!(
+            base_schemes(&entry).is_some(),
+            bool_field(obj(expect, "well_formed"), name),
+            "{name}"
+        );
+        assert_eq!(
+            accepts_memos(&entry, base),
+            bool_field(obj(expect, "memos"), name),
+            "{name}"
+        );
+    }
+}
 
-    // `admit`, with the decapsulation replaced by NIST's ss_pq.
-    let admit = |book: &mut ScannerChannels| {
-        counter_zero_match(k.clone(), &spending, &fc)
-            .filter(|m| book.retain(&m.channel_key, spending))
-    };
-    let mut book = ScannerChannels::default();
-    let outcomes = str_array(expect, "outcomes");
+// --- §3: the schemeId 3 profile ----------------------------------------------
+
+#[test]
+fn v5_10_recipient_keys_match_nist_ek() {
+    let seed = hx(obj(row(section_2(), "V5-10"), "given"), "keygen_seed");
+    let (meta, master, tracking) = scheme3::keygen(&seed).unwrap();
+    let expect = v5_10();
+    assert_eq!(encode(&meta.to_bytes()), s(expect, "meta_address"));
     assert_eq!(
-        admit(&mut book).map(|m| m.counter),
-        Some(0),
-        "{}",
-        outcomes[0]
+        MetaAddress::from_bytes(&hx(expect, "meta_address")),
+        Some(meta.clone())
     );
-    let m1 = book.match_memo(&memo(obj(given, "memo_at_counter_1")));
-    assert_eq!(m1.map(|m| m.counter), Some(1), "{}", outcomes[1]);
-    assert!(admit(&mut book).is_none(), "{}", outcomes[2]);
-    assert_eq!(book.len() as u64, u64_field(expect, "channels_retained"));
+    assert_eq!(encode(meta.spending.as_bytes()), s(expect, "spending_pk"));
     assert_eq!(
-        book.iter().next().unwrap().highest_counter() as u64,
-        u64_field(expect, "highest_counter")
+        encode(meta.viewing_ec.as_bytes()),
+        s(expect, "viewing_pk_ec")
+    );
+    assert_eq!(encode(&*tracking.to_bytes()), s(expect, "tracking"));
+    assert_eq!(encode(&*master.spending_seed), s(expect, "master"));
+    let nist = obj(acvp(), "keygen")
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| [hx(c, "d"), hx(c, "z")].concat() == seed[64..])
+        .expect("an ACVP keygen case");
+    assert_eq!(meta.ek(), hx(nist, "ek").as_slice(), "ek is NIST's");
+}
+
+#[test]
+fn v5_11_v5_12_the_channel_key() {
+    let v11 = row(section_2(), "V5-11");
+    let given = obj(v11, "given");
+    assert_eq!(s(given, "domain_separator").as_bytes(), scheme3::DS_CHANNEL);
+    let direct: Bytes32 =
+        Sha3_256::digest([scheme3::DS_CHANNEL, &hx(given, "ikm")].concat()).into();
+    assert_eq!(encode(&direct), s(obj(v11, "expect"), "k_pairwise"));
+
+    let v12 = row(section_2(), "V5-12");
+    let k = channel_key_of(v5_12_parts());
+    assert_eq!(encode(&*k), s(obj(v12, "expect"), "k_pairwise"));
+    assert_eq!(*k, direct);
+    let wrong = obj(v12, "wrong");
+    for key in ["three_field_form", "kem_only", "ss_ec_compressed_33"] {
+        assert_ne!(encode(&*k), s(wrong, key), "{key}");
+    }
+
+    // The parts are what they say: epk = esk·G, ss_ec = ECDH(esk, viewing_pk_ec).x, and
+    // (ct, ss_pq) = Encaps_internal(ek, m) for NIST's case.
+    let g = obj(v12, "given");
+    let parts = v5_12_parts();
+    let esk = b32(g, "esk");
+    assert_eq!(pqsa_ec::public_point(&esk), Ok(point(&hx(parts, "epk"))));
+    let ss_ec = pqsa_ec::ecdh(&esk, &point(&hx(parts, "viewing_pk_ec"))).unwrap();
+    assert_eq!(encode(&*ss_ec), s(parts, "ss_ec"));
+    let nist = acvp_case("encapsulation", u64_field(g, "acvp_encapsulation_tcId"));
+    let (ct, ss_pq) =
+        MlKem1024::encapsulate(&hx(parts, "ek"), &hex::decode(s(g, "m")).unwrap()).unwrap();
+    assert_eq!(ct, hx(nist, "c"));
+    assert_eq!(encode(&*ss_pq), s(parts, "ss_pq"));
+}
+
+#[test]
+fn v5_12a_12b_12c_every_public_input_is_bound() {
+    let parts = v5_12_parts();
+    let k = |epk: &[u8], ct: &[u8], vpk: &[u8]| {
+        scheme3::channel_key(
+            &b32(parts, "ss_ec"),
+            &b32(parts, "ss_pq"),
+            &point(epk),
+            ct,
+            &point(vpk),
+            &hx(parts, "ek"),
+        )
+        .unwrap()
+    };
+    let (epk, ct, vpk) = (
+        hx(parts, "epk"),
+        hx(parts, "ct"),
+        hx(parts, "viewing_pk_ec"),
+    );
+
+    let a = obj(row(section_2(), "V5-12a"), "given");
+    let ea = obj(row(section_2(), "V5-12a"), "expect");
+    assert_eq!(encode(&*k(&epk, &hx(a, "ct_a"), &vpk)), s(ea, "k_a"));
+    assert_eq!(encode(&*k(&epk, &hx(a, "ct_b"), &vpk)), s(ea, "k_b"));
+    assert_ne!(s(ea, "k_a"), s(ea, "k_b"));
+
+    let b = obj(row(section_2(), "V5-12b"), "given");
+    let eb = obj(row(section_2(), "V5-12b"), "expect");
+    assert_eq!(
+        pqsa_ec::public_point(&b32(b, "viewing_ec_b")),
+        Ok(point(&hx(b, "viewing_pk_ec_b")))
+    );
+    assert_eq!(
+        encode(&*k(&epk, &ct, &hx(b, "viewing_pk_ec_b"))),
+        s(eb, "k_b")
+    );
+    assert_ne!(s(eb, "k_a"), s(eb, "k_b"));
+
+    let c = obj(row(section_2(), "V5-12c"), "given");
+    let ec = obj(row(section_2(), "V5-12c"), "expect");
+    let flipped = hx(c, "epk_parity_flipped");
+    assert_eq!(flipped[1..], epk[1..]);
+    assert_eq!(encode(&*k(&flipped, &ct, &vpk)), s(ec, "k_b"));
+    assert_ne!(s(ec, "k_a"), s(ec, "k_b"));
+}
+
+#[test]
+fn v5_13_the_opening_is_erc8441s_announcement() {
+    let v = row(section_2(), "V5-13");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    assert_eq!(
+        s(given, "erc8441_domain_separator").as_bytes(),
+        scheme3::DS_PAYMENT
+    );
+    let parts = v5_12_parts();
+    let (ss_ec, ss_pq) = (b32(parts, "ss_ec"), b32(parts, "ss_pq"));
+    let (epk, ct) = (point(&hx(parts, "epk")), hx(parts, "ct"));
+    let (vpk, ek) = (point(&hx(parts, "viewing_pk_ec")), hx(parts, "ek"));
+    let ss_3 = scheme3::payment_secret(&ss_ec, &ss_pq, &epk, &ct, &vpk, &ek).unwrap();
+    assert_eq!(encode(&*ss_3), s(expect, "ss_3"));
+    let k = channel_key_of(parts);
+    assert_eq!(encode(&*k), s(expect, "k_pairwise"));
+    assert_ne!(*k, *ss_3);
+    for key in ["k_from_erc8441_separator", "k_from_ss_3"] {
+        assert_ne!(encode(&*k), s(obj(v, "wrong"), key), "{key}");
+    }
+
+    // The announcement a sender makes is ERC-8441's, and a scanner holding these secrets
+    // matches it as counter 0 and opens the channel.
+    let ann = obj(expect, "announcement");
+    let op = opening(ann, &address(ann, "stealthAddress"));
+    let (a, e, md) = op.to_bytes();
+    assert_eq!(encode(&a), s(ann, "stealthAddress"));
+    assert_eq!(encode(&e), s(ann, "ephemeralPubKey"));
+    assert_eq!(encode(&md), s(ann, "metadata"));
+    let spending = point(&hx(given, "spending_pk"));
+    let m = scheme3::match_secrets(&ss_ec, &ss_pq, &op, &vpk, &ek, &spending).expect("ours");
+    assert_eq!(
+        (m.counter, *m.shared_secret, *m.channel_key),
+        (0, *ss_3, *k)
     );
 }
 
 #[test]
-fn v5_26_keys_found_in_another_entry() {
-    let v = row(section_2(), "V5-26");
+fn v5_14_the_address_decides_an_opening() {
+    let v = row(section_2(), "V5-14");
     let given = obj(v, "given");
-    let meta_bytes = hx(given, "schemeId_5_meta_address");
-    assert_eq!(meta_bytes, hx(v5_09(), "meta_address"));
-    let meta = MetaAddress::from_bytes(&meta_bytes).expect("V5-09's meta-address");
-    let outcomes = obj(obj(v, "expect"), "outcomes")
-        .as_object()
-        .expect("an object");
-    let entries = obj(given, "other_entries").as_object().expect("an object");
-    assert_eq!(entries.len(), 7);
-    for (name, entry) in entries {
-        let entry = hex::decode(entry.as_str().expect("hex")).expect("hex");
-        let want = outcomes[name].as_str().expect("a string");
-        let got = if meta.shares_keys_with(&entry) {
-            "do not pay under schemeId 5"
-        } else {
-            "pay"
-        };
-        assert_eq!(got, want, "{name}");
+    let expect = obj(v, "expect");
+    let nist = acvp_case("decapsulation", u64_field(given, "acvp_decapsulation_tcId"));
+    assert_eq!(s(nist, "reason"), s(given, "acvp_reason"));
+    let og = obj(given, "opening");
+    let honest = opening(og, &address(given, "stealthAddress_honest"));
+    let lie = opening(og, &address(given, "stealthAddress_lie"));
+    assert_eq!(lie.view_tag, honest.view_tag, "the tag passes in both");
+    let r = ExpandedRecipient::of(given, expect, &honest, nist);
+
+    let mut book = ScannerChannels::default();
+    assert!(r.admit(&mut book, &lie).is_none());
+    assert!(book.is_empty(), "the lie opens nothing");
+    let m = r.admit(&mut book, &honest).expect("honest");
+    assert_eq!(m.counter, 0);
+    assert_eq!(encode(&*m.shared_secret), s(expect, "ss_3"));
+    assert_eq!(
+        encode(&view_tag_of(&m.shared_secret)),
+        s(expect, "view_tag")
+    );
+    assert_eq!(encode(&m.stealth_address), s(expect, "address"));
+    assert_eq!(encode(&*m.channel_key), s(expect, "k_pairwise"));
+    assert_eq!(book.iter().next().unwrap().highest_counter(), 0);
+    let first = memo(obj(expect, "first_memo"));
+    assert_eq!(book.match_memo(&first).unwrap().counter, 1);
+}
+
+#[test]
+fn v5_15_a_tag_mismatch_opens_nothing() {
+    let v = row(section_2(), "V5-15");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    let nist = acvp_case("decapsulation", u64_field(given, "acvp_decapsulation_tcId"));
+    assert_eq!(s(nist, "reason"), s(given, "acvp_reason"));
+    let og = obj(given, "opening");
+    let op = opening(og, &address(og, "stealthAddress"));
+    let r = ExpandedRecipient::of(given, expect, &op, nist);
+    let ss_3 =
+        scheme3::payment_secret(&r.ss_ec, &r.ss_pq, &op.epk, op.ct(), &r.viewing, &r.ek).unwrap();
+    assert_eq!(encode(&*ss_3), s(expect, "ss_3"));
+    let derived = view_tag_of(&ss_3);
+    assert_eq!(encode(&derived), s(expect, "derived_view_tag"));
+    assert_ne!(op.view_tag, derived);
+
+    let mut book = ScannerChannels::default();
+    assert!(r.admit(&mut book, &op).is_none());
+    assert!(book.is_empty(), "skip, and no channel is opened");
+
+    let mut corrected = op.clone();
+    corrected.view_tag = derived;
+    let m = r.admit(&mut book, &corrected).expect("positive control");
+    assert_eq!(encode(&*m.channel_key), s(expect, "k_pairwise_if_matched"));
+    assert_eq!((m.counter, book.len()), (0, 1));
+}
+
+#[test]
+fn v5_16_a_replayed_opening_and_re_delivery() {
+    let v = row(section_2(), "V5-16");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    let v14 = row(section_2(), "V5-14");
+    let nist = acvp_case(
+        "decapsulation",
+        u64_field(obj(v14, "given"), "acvp_decapsulation_tcId"),
+    );
+    let og = obj(given, "opening");
+    let op = opening(og, &address(og, "stealthAddress"));
+    let r = ExpandedRecipient::of(obj(v14, "given"), obj(v14, "expect"), &op, nist);
+    let mg = obj(given, "memo_at_counter_1");
+    assert_eq!(u64_field(mg, "schemeId"), SCHEME_ID);
+    let m1 = memo(mg);
+
+    let orders = obj(given, "received_in_order");
+    let outcomes = obj(expect, "outcomes");
+    for case in ["one_scanner", "missed_opening"] {
+        let mut book = ScannerChannels::default();
+        let wants = str_array(outcomes, case);
+        for (item, want) in str_array(orders, case).into_iter().zip(wants) {
+            let got = match item {
+                "opening" => match r.admit(&mut book, &op) {
+                    Some(m) => {
+                        assert_eq!(encode(&*m.channel_key), s(expect, "k_pairwise"));
+                        format!("match at counter {}, channel opened", m.counter)
+                    }
+                    None if !book.is_empty() => "skip: the channel is already open".to_owned(),
+                    None => "skip".to_owned(),
+                },
+                "memo_at_counter_1" => match book.match_memo(&m1) {
+                    Some(m) => format!("match at counter {}", m.counter),
+                    None if book.is_empty() => "skip: no open channel".to_owned(),
+                    None => "skip".to_owned(),
+                },
+                other => panic!("unknown item {other}"),
+            };
+            assert_eq!(got, want, "{case}");
+        }
+        assert_eq!(book.len() as u64, u64_field(expect, "channels_open"));
+        assert_eq!(
+            book.iter().next().unwrap().highest_counter() as u64,
+            u64_field(expect, "highest_counter")
+        );
     }
 }

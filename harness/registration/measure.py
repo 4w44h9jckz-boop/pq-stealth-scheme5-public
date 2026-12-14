@@ -53,14 +53,18 @@ def _nonzero(length: int) -> bytes:
 def _cases(context: Context) -> list[Case]:
     """One measured row per schemeId, each with its own fresh registrant.
 
-    schemeId 5 registers the real fixture meta-address. schemeId 1 has no fixture, so its
-    row is CONSTRUCTED at the right width with no zero byte -- a reference point, not a
-    sample. The all-nonzero cost of both is derived in `harness/eip7623.py` rather than
-    registered a second time.
+    Under the schemeId 3 profile a recipient registers twice: ERC-8441's meta-address under
+    schemeId 3 (the keys channels are opened to), and schemeId 5's entry, the list of base
+    schemes it accepts memos for (Section 2.3). Both are the real fixture bytes. schemeId 1
+    has no fixture, so its row is CONSTRUCTED at the right width with no zero byte -- a
+    reference point, not a sample. The all-nonzero cost of each is derived in
+    `harness/eip7623.py` rather than registered a second time.
     """
     fixture = context.fixture
-    if len(fixture.meta_address) != derive_sizes.META["schemeId 5"][0]:
-        raise RuntimeError("fixture meta-address does not match Section 2.2's width")
+    if len(fixture.meta_address) != derive_sizes.META["schemeId 3"][0]:
+        raise RuntimeError("fixture meta-address does not match Section 3.1's width")
+    if len(fixture.registry_entry) != derive_sizes.META["schemeId 5"][0]:
+        raise RuntimeError("fixture registry entry does not match Section 2.3's width")
     return [
         Case(
             "classical_reference",
@@ -70,10 +74,17 @@ def _cases(context: Context) -> list[Case]:
             "0x" + f"{1:064x}",
         ),
         Case(
+            "scheme3_real_sample",
+            3,
+            "real_sample",
+            fixture.meta_address,
+            "0x" + f"{3:064x}",
+        ),
+        Case(
             "scheme5_real_sample",
             5,
             "real_sample",
-            fixture.meta_address,
+            fixture.registry_entry,
             "0x" + f"{5:064x}",
         ),
     ]

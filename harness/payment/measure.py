@@ -117,34 +117,27 @@ def _pay(url: str, scheme_id: int, payment, shape: str) -> dict:
 
 
 def collect(context: Context) -> dict:
-    """Pay the fixture channel twice -- the first contact, then a memo -- end to end."""
+    """Pay the fixture channel twice -- its opening, then a memo -- end to end."""
     fixture = context.fixture
     with Anvil() as node:
         install_announcer(node.url)
         _require_eoa(node.url, DEV_ADDRESS, "spend destination")
-        results = [
-            {
-                "name": "scheme5_first_contact",
-                "scheme_id": fixture.scheme_id,
-                "kind": "real_sample",
-                "counter": fixture.first_contact.counter,
-                "transactions": _pay(
-                    node.url,
-                    fixture.scheme_id,
-                    fixture.first_contact,
-                    "schemeId 5 first contact",
-                ),
-            },
-            {
-                "name": "scheme5_memo",
-                "scheme_id": fixture.scheme_id,
-                "kind": "real_sample",
-                "counter": fixture.memo.counter,
-                "transactions": _pay(
-                    node.url, fixture.scheme_id, fixture.memo, "schemeId 5 memo"
-                ),
-            },
-        ]
+        results = []
+        for name, payment, shape in (
+            ("scheme3_opening", fixture.opening, "schemeId 3 opening"),
+            ("scheme5_memo", fixture.memo, "schemeId 5 memo"),
+        ):
+            if payment.scheme_id != derive_sizes.SHAPE_SCHEME_ID[shape]:
+                raise RuntimeError(f"fixture {name} is not announced under {shape}'s id")
+            results.append(
+                {
+                    "name": name,
+                    "scheme_id": payment.scheme_id,
+                    "kind": "real_sample",
+                    "counter": payment.counter,
+                    "transactions": _pay(node.url, payment.scheme_id, payment, shape),
+                }
+            )
     return {
         "schema_version": 1,
         "benchmark": "payment",
@@ -163,7 +156,7 @@ def collect(context: Context) -> dict:
 
 def render(artifact: dict) -> str:
     lines = [
-        "schemeId 5 native-ETH payment gas, Rust fixture, Prague",
+        "schemeId 5 channel native-ETH payment gas (opening, then memo), Rust fixture, Prague",
         "",
         f"{'payment':<24}{'announce':>10}{'fund':>10}{'spend':>10}{'total':>11}",
     ]

@@ -76,8 +76,9 @@ def _send(url: str, case: Case, *, zero_payload: bool = False) -> dict[str, int]
 
 
 def _cases(context: Context) -> list[Case]:
-    """schemeId 1 for reference, then the fixture channel's first contact and first memo,
-    each alone and with ERC-5564's token metadata.
+    """schemeId 1 for reference, then the fixture channel's opening (a schemeId 3
+    announcement) and its first memo (schemeId 5), each alone and with ERC-5564's token
+    metadata.
 
     schemeId 1 has no fixture -- ERC-5564 does not say what a classical announcement's bytes
     are, so there is nothing to derive one from -- and its row is therefore CONSTRUCTED: a
@@ -85,7 +86,7 @@ def _cases(context: Context) -> list[Case]:
     not a sample of anything.
 
     The token-metadata rows append ERC-5564's native-token metadata for 1 ETH after the view
-    tag, which §3 allows a sender to add.
+    tag, which Section 4 allows a sender to add.
     """
     fixture = context.fixture
     token = native_token_metadata(TOKEN_METADATA_AMOUNT)
@@ -99,27 +100,31 @@ def _cases(context: Context) -> list[Case]:
             _nonzero(1),
         )
     ]
-    for label, payment in (("first_contact", fixture.first_contact), ("memo", fixture.memo)):
-        shape = derive_sizes.SHAPES[f"schemeId 5 {label.replace('_', ' ')}"]
+    for label, shape_name, payment in (
+        ("scheme3_opening", "schemeId 3 opening", fixture.opening),
+        ("scheme5_memo", "schemeId 5 memo", fixture.memo),
+    ):
+        shape = derive_sizes.SHAPES[shape_name]
+        token_shape_name = f"{shape_name}, token metadata"
+        token_shape = derive_sizes.SHAPES[token_shape_name]
+        if payment.scheme_id != derive_sizes.SHAPE_SCHEME_ID[shape_name]:
+            raise RuntimeError(f"fixture {label} is not announced under {shape_name}'s id")
         if (len(payment.ephemeral_pub_key), len(payment.metadata)) != shape:
-            raise RuntimeError(f"fixture {label} does not match Section 3's shape")
-        token_shape = derive_sizes.SHAPES[
-            f"schemeId 5 {label.replace('_', ' ')}, token metadata"
-        ]
+            raise RuntimeError(f"fixture {label} does not match Section 4's shape")
         if (len(payment.ephemeral_pub_key), len(payment.metadata + token)) != token_shape:
-            raise RuntimeError(f"token-metadata {label} does not match Section 3's shape")
+            raise RuntimeError(f"token-metadata {label} does not match Section 4's shape")
         cases += [
             Case(
-                f"scheme5_{label}",
-                fixture.scheme_id,
+                label,
+                payment.scheme_id,
                 "real_sample",
                 payment.stealth_address,
                 payment.ephemeral_pub_key,
                 payment.metadata,
             ),
             Case(
-                f"scheme5_{label}_token_metadata",
-                fixture.scheme_id,
+                f"{label}_token_metadata",
+                derive_sizes.SHAPE_SCHEME_ID[token_shape_name],
                 "real_sample_plus_token",
                 payment.stealth_address,
                 payment.ephemeral_pub_key,

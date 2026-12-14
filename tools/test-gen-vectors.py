@@ -221,34 +221,36 @@ def main() -> int:
     case("and says tier 1 is NIST's", "does not compute it" in out, True)
 
     print("\nevery KEM value traces to the vendored file")
-    root = tree(plan_of(**{"1": [], "2": ["V5-03", "V5-06a", "V5-08", "V5-14", "V5-17",
-                                         "V5-18", "V5-19", "V5-25"]}))
+    root = tree(plan_of(**{"1": [], "2": ["V5-05", "V5-10", "V5-12", "V5-12a", "V5-13",
+                                         "V5-14", "V5-15", "V5-16"]}))
     run(root)
     acvp = json.loads((root / "vectors/tier1/ml-kem-1024-acvp.json").read_text())
     known = {x["ek"] for x in acvp["keygen"]}
     known |= {x[k] for x in acvp["encapsulation"] for k in ("ek", "m", "c", "k")}
     known |= {x[k] for x in acvp["decapsulation"] for k in ("c", "k")}
-    # FIPS 203's expanded dk carries ek at [1536:3104]; V5-14 and V5-17 take it from there.
+    # FIPS 203's expanded dk carries ek at [1536:3104]; V5-14 and V5-15 take it from there.
     known |= {x["dk"][2 * 1536:2 * 3104] for x in acvp["decapsulation"]}
     known |= {x["ek"] for x in acvp["encapsulation_key_check"]}
     body = json.loads((root / "vectors/section-2.json").read_text())["vectors"]
-    # V5-14 must reach the tag check rather than skip on a malformed wire shape.
-    v14 = body["V5-14"]
-    ann14 = v14["given"]["first_contact"]
-    field14 = bytes.fromhex(ann14["ephemeralPubKey"])
-    case("V5-14 uses Section 3's 1601-byte ephemeralPubKey", len(field14), 1601)
-    dc14 = next(x for x in acvp["decapsulation"]
-                if x["tcId"] == v14["given"]["acvp_decapsulation_tcId"])
-    case("V5-14 carries its ACVP ciphertext after epk", field14[33:].hex(), dc14["c"])
-    case("V5-14 carries a one-byte metadata tag",
-         len(bytes.fromhex(ann14["metadata"])), 1)
-    case("V5-14 supplies the announced address",
-         len(bytes.fromhex(ann14["stealthAddress"])), 20)
+    # V5-15 must reach the tag check rather than skip on a malformed wire shape.
+    v15 = body["V5-15"]
+    ann15 = v15["given"]["opening"]
+    field15 = bytes.fromhex(ann15["ephemeralPubKey"])
+    case("V5-15 uses ERC-8441's 1601-byte ephemeralPubKey", len(field15), 1601)
+    case("V5-15's opening is announced under schemeId 3", ann15["schemeId"], 3)
+    dc15 = next(x for x in acvp["decapsulation"]
+                if x["tcId"] == v15["given"]["acvp_decapsulation_tcId"])
+    case("V5-15 takes a modified-ciphertext case", dc15["reason"], "modified ciphertext")
+    case("V5-15 carries its ACVP ciphertext after epk", field15[33:].hex(), dc15["c"])
+    case("V5-15 carries a one-byte metadata tag",
+         len(bytes.fromhex(ann15["metadata"])), 1)
+    case("V5-15 supplies the announced address",
+         len(bytes.fromhex(ann15["stealthAddress"])), 20)
     # Any 1568-byte hex string (an ML-KEM-1024 ct or ek) in the output must be one NIST
     # published, and so must the ct in a 1601-byte ephemeralPubKey and the ek in a 1634-byte
     # meta-address. A
     # synthesised ciphertext is the one artifact this generator must never produce. Each
-    # yield is the places the value may sit: V5-08's wrong ordering puts ct first.
+    # yield is the places the value may sit, ct after epk or first.
     def long_hex(o):
         if isinstance(o, str) and all(c in "0123456789abcdef" for c in o):
             if len(o) == 2 * 1568:

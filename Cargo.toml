@@ -19,7 +19,7 @@
 #                 and the difference between them is ONE PADDING BYTE -- which is why §1 names
 #                 keccak256 and SHA3-256 separately and why a vector pins them apart.
 #
-# The others: `hkdf` (the wallet seed KDF), `getrandom` (the first contact's CSPRNG),
+# The others: `hkdf` (the wallet seed KDF), `getrandom` (an opening's CSPRNG),
 # `zeroize` (owned secret buffers), `secrecy` (redacted spending-key export), plus
 # `hex` and `serde_json`, which
 # move fixture bytes in and out of the conformance JSON and touch no cryptography. **Those
@@ -80,7 +80,7 @@ secrecy = { version = "0.10.3", default-features = false }
 # RustCrypto's rather than hand-rolled. The golden bytes in `crates/core` pin this crate's own
 # output; nothing in the tree checks them against an independent HKDF.
 hkdf = { version = "0.12", default-features = false }
-# The operating system's CSPRNG, for a first contact's `esk` and ML-KEM's `m` (§2.4). Fallible,
+# The operating system's CSPRNG, for an opening's `esk` and ML-KEM's `m` (§3.3). Fallible,
 # so an RNG failure is an error rather than a panic.
 getrandom = { version = "0.4", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["alloc"] }

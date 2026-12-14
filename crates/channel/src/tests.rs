@@ -1,6 +1,8 @@
 //! Unit tests. The conformance vectors run in `spec_vectors.rs`.
 
+use super::scheme3::{self, MetaAddress, Opening, Scanner};
 use super::*;
+use pqsa_kem::{Kem, MlKem1024};
 
 /// Spending scalar 0x11.., viewing scalar, then the `(d, z)` of ACVP keygen tcId 51.
 fn seed128() -> Vec<u8> {
@@ -20,18 +22,99 @@ fn stranger() -> Vec<u8> {
     [[0x21u8; 32].as_slice(), &[0x42; 32], &[0x63; 64]].concat()
 }
 
-/// A channel opened from a fixed seed, with the recipient's scanner and an empty book.
-fn fixture() -> (MetaAddress, Master, Scanner, FirstContact, SenderChannel) {
-    let (meta, master, tracking) = keygen(&seed128()).unwrap();
-    let scanner = bind(&tracking, &meta).unwrap();
-    let (fc, ch) = open(&meta, &[0x33; 64]).unwrap();
-    (meta, master, scanner, fc, ch)
+/// A channel opened by a schemeId 3 payment from a fixed seed, with the recipient's scanner.
+fn fixture() -> (MetaAddress, Master, Scanner, Opening, SenderChannel) {
+    let (meta, master, tracking) = scheme3::keygen(&seed128()).unwrap();
+    let scanner = scheme3::bind(&tracking, &meta).unwrap();
+    let (opening, ch) = scheme3::open(&meta, &[0x33; 64]).unwrap();
+    (meta, master, scanner, opening, ch)
 }
 
-fn wire(a: &Announcement) -> Announcement {
-    let (addr, epk, metadata) = a.to_bytes();
-    Announcement::from_bytes(&addr, &epk, &metadata).expect("round trip")
+/// A book holding the fixture's channel.
+fn opened() -> (Master, Scanner, Opening, SenderChannel, ScannerChannels) {
+    let (_, master, scanner, opening, ch) = fixture();
+    let mut book = ScannerChannels::default();
+    scheme3::admit(&mut book, &scanner, &opening).expect("the fixture opening is ours");
+    (master, scanner, opening, ch, book)
 }
+
+fn wire(m: &Memo) -> Memo {
+    let (addr, epk, metadata) = m.to_bytes();
+    Memo::from_bytes(&addr, &epk, &metadata).expect("round trip")
+}
+
+fn address_of_key(key: &SpendKey) -> [u8; 20] {
+    pqsa_ec::address_of(&pqsa_ec::public_point(spend_key_bytes(key).try_into().unwrap()).unwrap())
+}
+
+// --- the generic channel ----------------------------------------------------------------
+
+#[test]
+fn a_channel_from_any_shared_key_carries_memos_from_counter_1() {
+    // No profile: the two sides already share a key (§2.1).
+    let spending = pqsa_ec::public_point(&[0x11; 32]).unwrap();
+    let k = [0x5c; 32];
+    let mut sender = SenderChannel::new(Zeroizing::new(k), spending);
+    assert_eq!(sender.next_counter(), FIRST_MEMO_COUNTER);
+    let mut book = ScannerChannels::default();
+    assert!(book.open(&k, spending));
+    assert!(!book.open(&k, spending), "a key is held once");
+    for want in 1..=3u128 {
+        let memo = sender.pay().unwrap();
+        assert_eq!(
+            (memo.view_tag, memo.stealth_address),
+            payment_at(&k, want, &spending).unwrap()
+        );
+        assert_eq!(book.match_memo(&wire(&memo)).unwrap().counter, want);
+    }
+    let at_zero = payment_at(&k, 0, &spending).unwrap();
+    let memo0 = Memo {
+        view_tag: at_zero.0,
+        stealth_address: at_zero.1,
+    };
+    assert!(
+        book.match_memo(&memo0).is_none(),
+        "counter 0 is never a memo"
+    );
+}
+
+#[test]
+fn the_registry_entry_lists_base_schemes() {
+    assert_eq!(registry_entry(&[3]).unwrap(), vec![3]);
+    assert_eq!(registry_entry(&[1, 3]).unwrap(), vec![1, 3]);
+    for bad in [&[][..], &[0], &[5], &[3, 3], &[3, 1], &[3, 256]] {
+        assert!(registry_entry(bad).is_err(), "{bad:?}");
+    }
+    assert!(accepts_memos(&[3], 3));
+    assert!(accepts_memos(&[1, 3], 3));
+    assert!(!accepts_memos(&[1], 3));
+    assert!(!accepts_memos(&[], 3), "empty is unregistered");
+    for malformed in [&[0x00][..], &[3, 3], &[3, 1], &[3, 5]] {
+        assert!(base_schemes(malformed).is_none(), "{malformed:?}");
+        assert!(!accepts_memos(malformed, 3), "{malformed:?}");
+    }
+    assert!(
+        !accepts_memos(&[3], 259),
+        "a schemeId above 255 is never listed"
+    );
+}
+
+#[test]
+fn memo_wire_shape_and_skips() {
+    let (_, _, _, mut ch, _) = opened();
+    let memo = ch.pay().unwrap();
+    let (addr, epk, metadata) = memo.to_bytes();
+    assert!(epk.is_empty());
+    assert_eq!(metadata.len(), 1, "the one-byte view tag and nothing else");
+    let token = [metadata.as_slice(), &[0xee; 56]].concat();
+    assert_eq!(Memo::from_bytes(&addr, &epk, &token), Some(memo));
+    assert!(Memo::from_bytes(&addr, &epk, &[]).is_none());
+    assert!(Memo::from_bytes(&addr, &[0x02], &metadata).is_none());
+    assert!(Memo::from_event(3, &addr, &epk, &metadata).is_none());
+    assert!(Memo::from_event(5, &addr, &epk, &metadata).is_some());
+}
+
+// --- the schemeId 3 profile --------------------------------------------------------------
 
 #[test]
 fn secret_fields_zeroize_on_drop() {
@@ -44,10 +127,10 @@ fn secret_fields_zeroize_on_drop() {
 
 #[test]
 fn redaction_leaks_no_secret() {
-    let (meta, master, scanner, fc, ch) = fixture();
-    let (_, _, tracking) = keygen(&seed128()).unwrap();
+    let (_, master, scanner, opening, ch) = fixture();
+    let (_, _, tracking) = scheme3::keygen(&seed128()).unwrap();
     let mut book = ScannerChannels::default();
-    let m = book.admit(&scanner, &fc).unwrap();
+    let m = scheme3::admit(&mut book, &scanner, &opening).unwrap();
     let secrets = [
         hex::encode(*master.spending_seed),
         hex::encode(*tracking.viewing_ec_seed),
@@ -63,21 +146,26 @@ fn redaction_leaks_no_secret() {
         assert!(!printed.contains(&s), "Debug output leaks a secret");
     }
     assert!(printed.contains("[REDACTED]"));
-    let _ = meta;
 }
 
 #[test]
 fn bind_catches_a_corrupt_kem_seed_and_a_wrong_viewing_seed() {
-    let (meta, _, tracking) = keygen(&seed128()).unwrap();
+    let (meta, _, tracking) = scheme3::keygen(&seed128()).unwrap();
     let mut bad = tracking.clone();
     bad.kem_seed[0] ^= 1;
-    assert!(matches!(bind(&bad, &meta), Err(Error::TrackingKeyMismatch)));
+    assert!(matches!(
+        scheme3::bind(&bad, &meta),
+        Err(Error::TrackingKeyMismatch)
+    ));
     let mut bad = tracking.clone();
     bad.viewing_ec_seed[31] ^= 1;
-    assert!(matches!(bind(&bad, &meta), Err(Error::TrackingKeyMismatch)));
-    let (_, _, theirs) = keygen(&stranger()).unwrap();
     assert!(matches!(
-        bind(&theirs, &meta),
+        scheme3::bind(&bad, &meta),
+        Err(Error::TrackingKeyMismatch)
+    ));
+    let (_, _, theirs) = scheme3::keygen(&stranger()).unwrap();
+    assert!(matches!(
+        scheme3::bind(&theirs, &meta),
         Err(Error::TrackingKeyMismatch)
     ));
 }
@@ -85,9 +173,9 @@ fn bind_catches_a_corrupt_kem_seed_and_a_wrong_viewing_seed() {
 #[test]
 fn keygen_rejects_bad_seeds() {
     let s = seed128();
-    assert!(matches!(keygen(&s[..96]), Err(Error::Malformed)));
+    assert!(matches!(scheme3::keygen(&s[..96]), Err(Error::Malformed)));
     assert!(matches!(
-        keygen(&[s.as_slice(), &[0]].concat()),
+        scheme3::keygen(&[s.as_slice(), &[0]].concat()),
         Err(Error::Malformed)
     ));
     for at in [32usize, 64, 96] {
@@ -95,82 +183,98 @@ fn keygen_rejects_bad_seeds() {
         let spending = t[..32].to_vec();
         t[at..at + 32].copy_from_slice(&spending);
         assert!(
-            matches!(keygen(&t), Err(Error::SpendingKeyDelegated)),
+            matches!(scheme3::keygen(&t), Err(Error::SpendingKeyDelegated)),
             "{at}"
         );
     }
     let mut t = s.clone();
     t[..32].fill(0);
-    assert!(matches!(keygen(&t), Err(Error::NoValidScalar)));
+    assert!(matches!(scheme3::keygen(&t), Err(Error::NoValidScalar)));
+}
+
+#[test]
+fn the_opening_is_an_unchanged_schemeid3_payment() {
+    // The announcement is ERC-8441's: its address and view tag are those of ERC-8441's payment
+    // secret, and the channel key is a different value from the same inputs.
+    let (meta, master, scanner, opening, ch) = fixture();
+    let (_, _, tracking) = scheme3::keygen(&seed128()).unwrap();
+    let ss_ec = pqsa_ec::ecdh(&tracking.viewing_ec_seed, &opening.epk).unwrap();
+    let ss_pq = MlKem1024::decapsulate(&tracking.kem_seed, opening.ct()).unwrap();
+    let args = (&opening.epk, opening.ct(), &meta.viewing_ec, meta.ek());
+    let ss_3 = scheme3::payment_secret(&ss_ec, &ss_pq, args.0, args.1, args.2, args.3).unwrap();
+    let k = scheme3::channel_key(&ss_ec, &ss_pq, args.0, args.1, args.2, args.3).unwrap();
+    assert_ne!(*ss_3, *k);
+    assert_eq!(*k, ch.k_pairwise[..]);
+    assert_eq!(opening.view_tag, view_tag_of(&ss_3));
+    assert_eq!(
+        opening.stealth_address,
+        stealth_address_of(&meta.spending, &ss_3).unwrap()
+    );
+    let (addr, epk_ct, tag) = opening.to_bytes();
+    assert_eq!(epk_ct.len(), scheme3::EPHEMERAL_PUB_KEY_BYTES);
+    assert_eq!(tag.len(), 1);
+
+    // The scanner reports it as counter 0, spendable with the same §1 formula.
+    let mut book = ScannerChannels::default();
+    let base = scheme3::admit(&mut book, &scanner, &opening).unwrap();
+    assert_eq!(base.counter, 0);
+    assert_eq!(*base.shared_secret, *ss_3);
+    assert_eq!(*base.channel_key, *k);
+    assert_eq!(address_of_key(&spend_key(&master, &base).unwrap()), addr);
 }
 
 #[test]
 fn a_channel_round_trips_over_the_wire() {
-    let (_, master, scanner, fc, mut ch) = fixture();
+    let (_, master, scanner, opening, mut ch) = fixture();
+    let (addr, epk, metadata) = opening.to_bytes();
+    let parsed = Opening::from_event(3, &addr, &epk, &metadata).unwrap();
     let mut book = ScannerChannels::default();
-    let first = book
-        .scan(&scanner, &wire(&Announcement::FirstContact(fc.clone())))
-        .expect("the first contact is ours");
-    assert_eq!(first.counter, 0);
-    assert_eq!(first.stealth_address, fc.stealth_address);
+    let base = scheme3::admit(&mut book, &scanner, &parsed).expect("the opening is ours");
     assert_eq!(book.len(), 1);
     for i in 1..=50u128 {
         let memo = ch.pay().unwrap();
-        let (_, epk, metadata) = Announcement::Memo(memo).to_bytes();
-        assert!(epk.is_empty());
-        assert_eq!(
-            metadata.len(),
-            1,
-            "a memo is the one-byte view tag and nothing else"
-        );
         let m = book
-            .scan(&scanner, &wire(&Announcement::Memo(memo)))
+            .match_memo(&wire(&memo))
             .unwrap_or_else(|| panic!("memo at counter {i}"));
         assert_eq!(m.counter, i);
-        assert_eq!(*m.channel_key, *first.channel_key);
+        assert_eq!(*m.channel_key, *base.channel_key);
         let key = spend_key(&master, &m).unwrap();
-        let address = pqsa_ec::address_of(
-            &pqsa_ec::public_point(spend_key_bytes(&key).try_into().unwrap()).unwrap(),
-        );
-        assert_eq!(address, memo.stealth_address);
+        assert_eq!(address_of_key(&key), memo.stealth_address);
     }
     assert_eq!(ch.next_counter(), 51);
 }
 
 #[test]
-fn a_strangers_first_contact_is_not_retained() {
-    let (meta, _, scanner, _, _) = fixture();
-    let (theirs, _, _) = keygen(&stranger()).unwrap();
+fn a_strangers_payment_opens_nothing() {
+    let (_, _, scanner, _, _) = fixture();
+    let (theirs, _, _) = scheme3::keygen(&stranger()).unwrap();
     let mut book = ScannerChannels::default();
     for i in 0..8u8 {
-        let (fc, _) = open(&theirs, &[i + 1; 64]).unwrap();
-        assert!(book.admit(&scanner, &fc).is_none());
+        let (opening, _) = scheme3::open(&theirs, &[i + 1; 64]).unwrap();
+        assert!(scheme3::admit(&mut book, &scanner, &opening).is_none());
     }
     assert!(
         book.is_empty(),
-        "decapsulation alone MUST NOT admit a channel"
+        "decapsulation alone MUST NOT open a channel"
     );
-    let _ = meta;
 }
 
 #[test]
-fn a_first_contact_with_a_lying_address_is_not_retained() {
-    let (_, _, scanner, mut fc, _) = fixture();
-    fc.stealth_address[0] ^= 1;
+fn an_opening_with_a_lying_address_opens_nothing() {
+    let (_, _, scanner, mut opening, _) = fixture();
+    opening.stealth_address[0] ^= 1;
     let mut book = ScannerChannels::default();
-    assert!(book.admit(&scanner, &fc).is_none());
+    assert!(scheme3::admit(&mut book, &scanner, &opening).is_none());
     assert!(book.is_empty());
 }
 
 #[test]
-fn a_replayed_first_contact_is_one_channel_and_no_second_payment() {
-    let (_, _, scanner, fc, mut ch) = fixture();
-    let mut book = ScannerChannels::default();
-    assert!(book.admit(&scanner, &fc).is_some());
+fn a_replayed_opening_is_one_channel_and_no_second_payment() {
+    let (_, scanner, opening, mut ch, mut book) = opened();
     let memo = ch.pay().unwrap();
     assert_eq!(book.match_memo(&memo).unwrap().counter, 1);
     assert!(
-        book.admit(&scanner, &fc).is_none(),
+        scheme3::admit(&mut book, &scanner, &opening).is_none(),
         "the replay reports no payment"
     );
     assert_eq!(book.len(), 1);
@@ -182,10 +286,33 @@ fn a_replayed_first_contact_is_one_channel_and_no_second_payment() {
 }
 
 #[test]
-fn a_replayed_memo_matches_once() {
-    let (_, _, scanner, fc, mut ch) = fixture();
+fn a_replayed_opening_re_delivers_to_a_scanner_that_missed_it() {
+    // The scanner never saw the opening (say its ciphertext was unavailable), and the memos
+    // arrived first. A byte-for-byte replay opens the same channel, and the memos then match
+    // when rescanned in order.
+    let (meta, _, scanner, opening, mut ch) = fixture();
+    let memos: Vec<Memo> = (0..3).map(|_| ch.pay().unwrap()).collect();
     let mut book = ScannerChannels::default();
-    book.admit(&scanner, &fc).unwrap();
+    assert!(memos.iter().all(|m| book.match_memo(m).is_none()));
+    let (rebuilt, _) = scheme3::open(&meta, &[0x33; 64]).unwrap();
+    assert_eq!(
+        rebuilt, opening,
+        "the sender rebuilds it from the opening seed"
+    );
+    assert_eq!(
+        scheme3::admit(&mut book, &scanner, &rebuilt)
+            .unwrap()
+            .counter,
+        0
+    );
+    for (i, m) in memos.iter().enumerate() {
+        assert_eq!(book.match_memo(m).unwrap().counter, i as u128 + 1);
+    }
+}
+
+#[test]
+fn a_replayed_memo_matches_once() {
+    let (_, _, _, mut ch, mut book) = opened();
     let memo = ch.pay().unwrap();
     assert!(book.match_memo(&memo).is_some());
     assert!(book.match_memo(&memo).is_none());
@@ -193,9 +320,7 @@ fn a_replayed_memo_matches_once() {
 
 #[test]
 fn a_memo_with_a_lying_address_is_a_skip() {
-    let (_, _, scanner, fc, mut ch) = fixture();
-    let mut book = ScannerChannels::default();
-    book.admit(&scanner, &fc).unwrap();
+    let (_, _, _, mut ch, mut book) = opened();
     let mut memo = ch.pay().unwrap();
     memo.stealth_address[5] ^= 0x40;
     assert!(book.match_memo(&memo).is_none());
@@ -204,9 +329,7 @@ fn a_memo_with_a_lying_address_is_a_skip() {
 
 #[test]
 fn out_of_order_memos_inside_the_band_are_found() {
-    let (_, _, scanner, fc, mut ch) = fixture();
-    let mut book = ScannerChannels::default();
-    book.admit(&scanner, &fc).unwrap();
+    let (_, _, _, mut ch, mut book) = opened();
     let memos: Vec<Memo> = (0..5).map(|_| ch.pay().unwrap()).collect();
     // Counters 1..=5 arrive as 5, 3, 1, 4, 2.
     for (idx, want) in [(4usize, 5u128), (2, 3), (0, 1), (3, 4), (1, 2)] {
@@ -216,20 +339,23 @@ fn out_of_order_memos_inside_the_band_are_found() {
 
 #[test]
 fn the_window_edges() {
-    let (_, _, scanner, fc, mut ch) = fixture();
+    let (_, scanner, opening, mut ch, _) = opened();
     let l = SCAN_LOOKAHEAD as u128;
     let memos: Vec<Memo> = (0..3 * l).map(|_| ch.pay().unwrap()).collect();
     let memo_at = |c: u128| memos[(c - 1) as usize];
+    let fresh = || {
+        let mut book = ScannerChannels::default();
+        scheme3::admit(&mut book, &scanner, &opening).unwrap();
+        book
+    };
 
     // Above: counter L is the last one tried from high = 0; L + 1 is not.
-    let mut book = ScannerChannels::default();
-    book.admit(&scanner, &fc).unwrap();
+    let mut book = fresh();
     assert!(book.match_memo(&memo_at(l + 1)).is_none());
     assert_eq!(book.match_memo(&memo_at(l)).unwrap().counter, l);
 
     // Below: with high = 2L, counter L + 1 is in the band and counter L is not.
-    let mut book = ScannerChannels::default();
-    book.admit(&scanner, &fc).unwrap();
+    let mut book = fresh();
     for c in (l..=2 * l).step_by(l as usize) {
         book.match_memo(&memo_at(c)).unwrap();
     }
@@ -240,28 +366,32 @@ fn the_window_edges() {
 
 #[test]
 fn a_wider_window_recovers_what_the_default_misses() {
-    let (_, _, scanner, fc, mut ch) = fixture();
+    let (_, _, scanner, opening, mut ch) = fixture();
     for _ in 0..40 {
         ch.pay().unwrap();
     }
     let late = ch.pay().unwrap(); // counter 41
     let mut book = ScannerChannels::default();
-    book.admit(&scanner, &fc).unwrap();
+    scheme3::admit(&mut book, &scanner, &opening).unwrap();
     assert!(book.match_memo(&late).is_none());
 
     let mut wide = ScannerChannels::with_lookahead(64).unwrap();
-    wide.admit(&scanner, &fc).unwrap();
+    scheme3::admit(&mut wide, &scanner, &opening).unwrap();
     assert_eq!(wide.match_memo(&late).unwrap().counter, 41);
     assert!(ScannerChannels::with_lookahead(SCAN_LOOKAHEAD - 1).is_err());
 }
 
 #[test]
 fn two_channels_to_one_recipient_stay_apart() {
-    let (meta, _, scanner, fc_a, mut a) = fixture();
-    let (fc_b, mut b) = open(&meta, &[0x44; 64]).unwrap();
+    let (meta, _, scanner, op_a, mut a) = fixture();
+    let (op_b, mut b) = scheme3::open(&meta, &[0x44; 64]).unwrap();
     let mut book = ScannerChannels::default();
-    let ka = book.admit(&scanner, &fc_a).unwrap().channel_key;
-    let kb = book.admit(&scanner, &fc_b).unwrap().channel_key;
+    let ka = scheme3::admit(&mut book, &scanner, &op_a)
+        .unwrap()
+        .channel_key;
+    let kb = scheme3::admit(&mut book, &scanner, &op_b)
+        .unwrap()
+        .channel_key;
     assert_ne!(*ka, *kb);
     for _ in 0..5 {
         assert_eq!(
@@ -277,9 +407,7 @@ fn two_channels_to_one_recipient_stay_apart() {
 
 #[test]
 fn persistence_is_role_tagged_and_round_trips() {
-    let (_, _, scanner, fc, mut ch) = fixture();
-    let mut book = ScannerChannels::default();
-    book.admit(&scanner, &fc).unwrap();
+    let (_, _, _, mut ch, mut book) = opened();
     let memos: Vec<Memo> = (0..6).map(|_| ch.pay().unwrap()).collect();
     for i in [0usize, 1, 4] {
         book.match_memo(&memos[i]).unwrap();
@@ -306,7 +434,7 @@ fn persistence_is_role_tagged_and_round_trips() {
     let restored = ScannerChannel::from_bytes(&scanner_bytes).unwrap();
     let mut book2 = ScannerChannels::default();
     assert!(book2.restore(restored.clone()));
-    assert!(!book2.restore(restored), "a key is retained once");
+    assert!(!book2.restore(restored), "a key is held once");
     // Counters 3, 4 and 6 are still owed; 1, 2 and 5 were matched before the restart.
     assert!(book2.match_memo(&memos[0]).is_none());
     assert_eq!(book2.match_memo(&memos[3]).unwrap().counter, 4);
@@ -323,9 +451,7 @@ fn persistence_is_role_tagged_and_round_trips() {
 
 #[test]
 fn corrupt_scanner_records_are_refused() {
-    let (_, _, scanner, fc, _) = fixture();
-    let mut book = ScannerChannels::default();
-    book.admit(&scanner, &fc).unwrap();
+    let (_, _, _, _, book) = opened();
     let good = book.iter().next().unwrap().to_bytes().to_vec();
     // `high` not marked matched.
     let mut b = good.clone();
@@ -364,75 +490,73 @@ fn a_sender_record_at_counter_zero_or_the_top_is_refused_or_exhausted() {
 
 #[test]
 fn open_rejects_bad_seed_lengths_and_invalid_ephemeral_scalars() {
-    let (meta, _, _) = keygen(&seed128()).unwrap();
-    assert!(matches!(open(&meta, &[0x33; 63]), Err(Error::Malformed)));
-    assert!(matches!(open(&meta, &[0x33; 65]), Err(Error::Malformed)));
+    let (meta, _, _) = scheme3::keygen(&seed128()).unwrap();
+    assert!(matches!(
+        scheme3::open(&meta, &[0x33; 63]),
+        Err(Error::Malformed)
+    ));
+    assert!(matches!(
+        scheme3::open(&meta, &[0x33; 65]),
+        Err(Error::Malformed)
+    ));
     let mut zero = [0x33u8; 64];
     zero[..32].fill(0);
-    assert!(matches!(open(&meta, &zero), Err(Error::SeedRejected)));
+    assert!(matches!(
+        scheme3::open(&meta, &zero),
+        Err(Error::SeedRejected)
+    ));
     let mut big = [0xffu8; 64];
     big[32..].fill(0x33);
-    assert!(matches!(open(&meta, &big), Err(Error::SeedRejected)));
+    assert!(matches!(
+        scheme3::open(&meta, &big),
+        Err(Error::SeedRejected)
+    ));
 }
 
 #[test]
-fn a_random_first_contact_round_trips_and_is_fresh() {
-    let (meta, _, tracking) = keygen(&seed128()).unwrap();
-    let scanner = bind(&tracking, &meta).unwrap();
-    let (a, _) = open_random(&meta).unwrap();
-    let (b, _) = open_random(&meta).unwrap();
+fn a_random_opening_round_trips_and_is_fresh() {
+    let (meta, _, tracking) = scheme3::keygen(&seed128()).unwrap();
+    let scanner = scheme3::bind(&tracking, &meta).unwrap();
+    let (a, _) = scheme3::open_random(&meta).unwrap();
+    let (b, _) = scheme3::open_random(&meta).unwrap();
     assert_ne!(a.epk, b.epk);
     assert_ne!(a.ct(), b.ct());
     let mut book = ScannerChannels::default();
-    assert!(book.admit(&scanner, &a).is_some());
-    assert!(book.admit(&scanner, &b).is_some());
+    assert!(scheme3::admit(&mut book, &scanner, &a).is_some());
+    assert!(scheme3::admit(&mut book, &scanner, &b).is_some());
     assert_eq!(book.len(), 2);
 }
 
 #[test]
-fn wire_shapes_and_skips() {
-    let (_, _, _, fc, mut ch) = fixture();
-    let (addr, epk_ct, tag) = Announcement::FirstContact(fc.clone()).to_bytes();
-    assert_eq!(epk_ct.len(), EPHEMERAL_PUB_KEY_BYTES);
-    assert_eq!(tag.len(), 1);
+fn opening_wire_shapes_and_skips() {
+    let (_, _, _, opening, _) = fixture();
+    let (addr, epk_ct, tag) = opening.to_bytes();
     // ERC-5564 token metadata after the tag is ignored.
     let token = [tag.as_slice(), &[0xee; 56]].concat();
     assert_eq!(
-        Announcement::from_bytes(&addr, &epk_ct, &token),
-        Some(Announcement::FirstContact(fc.clone()))
+        Opening::from_bytes(&addr, &epk_ct, &token),
+        Some(opening.clone())
     );
-    assert!(Announcement::from_bytes(&addr, &epk_ct, &[]).is_none());
-    for n in [1usize, 33, 1600, 1602] {
+    assert!(Opening::from_bytes(&addr, &epk_ct, &[]).is_none());
+    for n in [0usize, 1, 33, 1600, 1602] {
         let field = epk_ct
             .iter()
             .copied()
             .chain(std::iter::repeat(0x11))
             .take(n)
             .collect::<Vec<_>>();
-        assert!(
-            Announcement::from_bytes(&addr, &field, &tag).is_none(),
-            "{n}"
-        );
+        assert!(Opening::from_bytes(&addr, &field, &tag).is_none(), "{n}");
     }
     let compact = [&[0x05][..], &epk_ct[1..]].concat();
-    assert!(Announcement::from_bytes(&addr, &compact, &tag).is_none());
-
-    let memo = ch.pay().unwrap();
-    let (maddr, mepk, mmeta) = Announcement::Memo(memo).to_bytes();
-    assert_eq!(
-        Announcement::from_bytes(&maddr, &mepk, &mmeta),
-        Some(Announcement::Memo(memo))
-    );
-    assert!(Announcement::from_bytes(&maddr, &mepk, &[]).is_none());
-    assert!(Announcement::from_event(3, &addr, &epk_ct, &tag).is_none());
-    assert!(Announcement::from_event(5, &addr, &epk_ct, &tag).is_some());
+    assert!(Opening::from_bytes(&addr, &compact, &tag).is_none());
+    assert!(Opening::from_event(5, &addr, &epk_ct, &tag).is_none());
+    assert!(Opening::from_event(3, &addr, &epk_ct, &tag).is_some());
 }
 
 #[test]
-fn a_retired_channel_resumes_without_rescanning_first_contacts() {
-    let (_, _, scanner, fc, mut ch) = fixture();
-    let mut book = ScannerChannels::default();
-    let key = book.admit(&scanner, &fc).unwrap().channel_key;
+fn a_retired_channel_resumes_without_rescanning_openings() {
+    let (_, _, _, mut ch, mut book) = opened();
+    let key = *book.iter().next().unwrap().key();
     let retired = book.retire(&key).unwrap();
     let saved = retired.to_bytes();
     let memo = ch.pay().unwrap();
@@ -454,75 +578,4 @@ fn a_counter_whose_offset_fails_is_skipped_by_the_sender() {
         assert_eq!(ch.next_counter(), want);
         ch.pay().unwrap();
     }
-}
-
-#[test]
-fn the_channel_key_is_not_schemeid3s_payment_secret() {
-    let (meta, _, _) = keygen(&seed128()).unwrap();
-    let esk = [0x22u8; 32];
-    let epk = pqsa_ec::public_point(&esk).unwrap();
-    let ss_ec = pqsa_ec::ecdh(&esk, &meta.viewing_ec).unwrap();
-    let (ct, ss_pq) = MlKem1024::encapsulate(meta.ek(), &[0x33; 32]).unwrap();
-    let k = channel_key(&ss_ec, &ss_pq, &epk, &ct, &meta.viewing_ec, meta.ek()).unwrap();
-    let s3 = hybrid_combine(
-        b"pq-stealth/hybrid-payment/v1",
-        &ss_ec,
-        &ss_pq,
-        &epk,
-        &ct,
-        &meta.viewing_ec,
-        meta.ek(),
-    )
-    .unwrap();
-    assert_ne!(*k, *s3);
-}
-
-#[test]
-fn a_first_contact_is_not_a_schemeid3_payment() {
-    // §2.3 forbids registering the same keys under schemeId 3 and 5. If a recipient did anyway,
-    // a schemeId 3 scanner running ERC-8441's combiner over a first contact's fields could
-    // match its view tag by chance, but never its address.
-    let (meta, _, tracking) = keygen(&seed128()).unwrap();
-    let (fc, _) = open(&meta, &[0x33; 64]).unwrap();
-    let ss_ec = pqsa_ec::ecdh(&tracking.viewing_ec_seed, &fc.epk).unwrap();
-    let ss_pq = MlKem1024::decapsulate(&tracking.kem_seed, fc.ct()).unwrap();
-    let ss3 = hybrid_combine(
-        b"pq-stealth/hybrid-payment/v1",
-        &ss_ec,
-        &ss_pq,
-        &fc.epk,
-        fc.ct(),
-        &meta.viewing_ec,
-        meta.ek(),
-    )
-    .unwrap();
-    assert_ne!(
-        stealth_address_of(&meta.spending, &ss3).unwrap(),
-        fc.stealth_address
-    );
-}
-
-#[test]
-fn keys_found_in_another_registry_entry_are_reported() {
-    let (meta, _, _) = keygen(&seed128()).unwrap();
-    let (theirs, _, _) = keygen(&stranger()).unwrap();
-    let own = meta.to_bytes();
-    // ERC-8441 encodes its meta-address the same way, so the same bytes under schemeId 3.
-    assert!(meta.shares_keys_with(&own));
-    // Each key on its own, inside another scheme's encoding.
-    let schemeid1 =
-        |a: &CompressedPoint, b: &CompressedPoint| [a.as_bytes().as_slice(), b.as_bytes()].concat();
-    assert!(meta.shares_keys_with(&schemeid1(&meta.spending, &theirs.viewing_ec)));
-    assert!(meta.shares_keys_with(&schemeid1(&theirs.spending, &meta.viewing_ec)));
-    let same_ek = [
-        theirs.spending.as_bytes().as_slice(),
-        theirs.viewing_ec.as_bytes(),
-        meta.ek(),
-    ]
-    .concat();
-    assert!(meta.shares_keys_with(&same_ek));
-    // Unrelated keys, and an empty (cleared) entry.
-    assert!(!meta.shares_keys_with(&theirs.to_bytes()));
-    assert!(!meta.shares_keys_with(&schemeid1(&theirs.spending, &theirs.viewing_ec)));
-    assert!(!meta.shares_keys_with(&[]));
 }

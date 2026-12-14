@@ -1,4 +1,6 @@
-"""Real deterministic schemeId 5 fixture produced by the Rust implementation."""
+"""Real deterministic schemeId 5 fixture produced by the Rust implementation: a recipient's
+schemeId 3 meta-address and schemeId 5 registry entry, then one channel's opening (a schemeId 3
+payment, counter 0) and first memo (counter 1)."""
 
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ COMMAND = [
     "--locked",
 ]
 PAYMENT_FIELDS = {
+    "scheme_id",
     "counter",
     "stealth_address",
     "spend_key",
@@ -49,6 +52,7 @@ def _hex(value: object, field: str, size: int) -> bytes:
 class Payment:
     """One announced payment on the fixture channel, with the key that spends it."""
 
+    scheme_id: int
     counter: int
     stealth_address: bytes
     spend_key: bytes
@@ -58,22 +62,32 @@ class Payment:
 
 @dataclass(frozen=True)
 class Fixture:
-    """One identified schemeId 5 fixture: a meta-address and a channel's first two payments."""
+    """One identified schemeId 5 fixture: the recipient's two registry entries and a channel's
+    first two payments."""
 
     name: str
     sha256: str
     scheme_id: int
+    base_scheme_id: int
     meta_address: bytes
-    first_contact: Payment
+    registry_entry: bytes
+    opening: Payment
     memo: Payment
 
 
-def _payment(body: object, label: str, shape: tuple[int, int], counter: int) -> Payment:
+def _payment(
+    body: object, label: str, shape: tuple[int, int], scheme_id: int, counter: int
+) -> Payment:
     if not isinstance(body, dict) or set(body) != PAYMENT_FIELDS:
         raise RuntimeError(f"fixture {label} does not match the payment schema")
+    if body["scheme_id"] != scheme_id:
+        raise RuntimeError(
+            f"fixture {label} is announced under schemeId {body['scheme_id']}, not {scheme_id}"
+        )
     if body["counter"] != counter:
         raise RuntimeError(f"fixture {label} is at counter {body['counter']}, not {counter}")
     return Payment(
+        scheme_id=scheme_id,
         counter=counter,
         stealth_address=_hex(body["stealth_address"], f"{label}.stealth_address", 20),
         spend_key=_hex(body["spend_key"], f"{label}.spend_key", 32),
@@ -90,10 +104,12 @@ def generate() -> Fixture:
         body = json.loads(run(COMMAND, cwd=ROOT))
     except json.JSONDecodeError as exc:
         raise RuntimeError("fixture generator did not emit valid JSON") from exc
-    fields = {"name", "scheme_id", "meta_address", "first_contact", "memo"}
+    fields = {"name", "scheme_id", "base_scheme_id", "meta_address", "registry_entry",
+              "opening", "memo"}
     if not isinstance(body, dict) or set(body) != fields:
         raise RuntimeError("fixture output does not match the fixture schema")
-    if body["name"] != "scheme5-demo-v1" or body["scheme_id"] != 5:
+    if (body["name"] != "scheme5-demo-v2" or body["scheme_id"] != 5
+            or body["base_scheme_id"] != 3):
         raise RuntimeError("fixture output has an unknown identity")
 
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
@@ -101,14 +117,21 @@ def generate() -> Fixture:
         name=body["name"],
         sha256=hashlib.sha256(canonical).hexdigest(),
         scheme_id=body["scheme_id"],
+        base_scheme_id=body["base_scheme_id"],
         meta_address=_hex(
-            body["meta_address"], "meta_address", derive_sizes.META["schemeId 5"][0]
+            body["meta_address"], "meta_address", derive_sizes.META["schemeId 3"][0]
         ),
-        first_contact=_payment(
-            body["first_contact"],
-            "first_contact",
-            derive_sizes.SHAPES["schemeId 5 first contact"],
+        registry_entry=_hex(
+            body["registry_entry"], "registry_entry", derive_sizes.META["schemeId 5"][0]
+        ),
+        opening=_payment(
+            body["opening"],
+            "opening",
+            derive_sizes.SHAPES["schemeId 3 opening"],
+            3,
             0,
         ),
-        memo=_payment(body["memo"], "memo", derive_sizes.SHAPES["schemeId 5 memo"], 1),
+        memo=_payment(
+            body["memo"], "memo", derive_sizes.SHAPES["schemeId 5 memo"], 5, 1
+        ),
     )

@@ -69,7 +69,10 @@ def synthetic() -> dict:
         })
 
     row("classical_upper_bound", 1, "dynamic_fields_upper_bound", 33, 1)
-    epk, md = derive_sizes.SHAPES["schemeId 5 first contact"]
+    # The widest real shape, filed under schemeId 5 here: the cases test the linter's
+    # binding of figures to schemeIds, which needs a non-classical scheme with receipts and
+    # does not care which wire it measured.
+    epk, md = derive_sizes.SHAPES["schemeId 3 opening"]
     row("scheme5_upper_bound", 5, "dynamic_fields_upper_bound", epk, md)
     row("scheme5_real_sample", 5, "real_sample", epk, md)
     return {
@@ -80,7 +83,7 @@ def synthetic() -> dict:
             "contract_address": "0x55649E01B5Df198D18D95b5cc5051630cfD45564",
             "contract_code_sha256": "97b1a2b6e83d4d2d1184c28bfafe24df2463fcaec94e655b2b56ba5fc52a1b17",
         },
-        "fixture": {"name": "scheme5-demo-v1", "sha256": "0" * 64},
+        "fixture": {"name": "scheme5-demo-v2", "sha256": "0" * 64},
         "results": cases,
         "diagnostics": diagnostics,
     }
@@ -100,7 +103,7 @@ def supporting_artifacts(
             "contract_address": "0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538",
             "contract_code_sha256": "aacd1016938b107361de63f20c358350de9f78fa6033b7727853f0229c94b82f",
         },
-        "fixture": {"name": "scheme5-demo-v1", "sha256": fixture_sha256},
+        "fixture": {"name": "scheme5-demo-v2", "sha256": fixture_sha256},
         "results": [
             {
                 "name": "classical_upper_bound",
@@ -146,7 +149,7 @@ def supporting_artifacts(
             "announcer_code_sha256": "97b1a2b6e83d4d2d1184c28bfafe24df2463fcaec94e655b2b56ba5fc52a1b17",
         },
         "fixture": {
-            "name": "scheme5-demo-v1",
+            "name": "scheme5-demo-v2",
             "sha256": fixture_sha256,
         },
         "results": [

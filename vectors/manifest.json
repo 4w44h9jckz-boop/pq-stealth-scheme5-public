@@ -16,15 +16,15 @@
   },
   "files": {
     "section-1.json": {
-      "sha256": "1510e685bd1946076e8bf37f67c60ebdda4fcfee7a37a93695e1be02039a74ad",
+      "sha256": "bb9c30e411ef0c6ea293f84a4fb0160a1961f21b6c5b3a8e39c0da31f253939f",
       "rows_in_plan": 7,
       "rows_present": 6,
       "rows_withdrawn_or_reserved": 1
     },
     "section-2.json": {
-      "sha256": "acadeac5cb544ec4b0a479169886b7d86c5cf8a26bfa6f41daa0b5fba9c6f40b",
-      "rows_in_plan": 31,
-      "rows_present": 31
+      "sha256": "002d0e1bdaf3955585d217cc24a9c872b9518d9445355bc79f862cfb9b8f75c2",
+      "rows_in_plan": 19,
+      "rows_present": 19
     }
   }
 }

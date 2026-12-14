@@ -1,35 +1,34 @@
 # PQ Stealth Addresses - schemeId 5
 
-Post-quantum stealth-address channels for Ethereum:
+Pairwise stealth-address channels for Ethereum:
 one `schemeId` extending [ERC-5564](https://eips.ethereum.org/EIPS/eip-5564)
-in which a sender pays the post-quantum key exchange once per recipient.
-The first payment, the first contact, carries an ML-KEM-1024 encapsulation combined with a
-secp256k1 ECDH secret (for implementation risk hedging), and both sides derive a channel key from it.
-Each later payment on the channel is a one-byte memo, which costs less gas than a classical
-ERC-5564 announcement.
+in which a sender and a recipient who already share a 32-byte channel key pay each other with
+one-byte memos. A memo costs less gas than a classical ERC-5564 announcement.
 No protocol change.
 **Spending stays ordinary secp256k1 ECDSA** -
 hence, the announcement layer is post-quantum, the spending is NOT.
 
-schemeId 5 is the channel version of
-[ERC-8441 (schemeId 3)](https://github.com/ethereum/ERCs/pull/2059), which encapsulates on
-every payment and keeps no state. Both use ML-KEM-1024 and the same meta-address encoding, key
-generation, offset, view tag and combiner, but each scheme has its own keys: a recipient
-registered under both uses a different meta-address for each. This tree assumes ERC-8441's
-move from ML-KEM-768 to ML-KEM-1024 (see Compatibility with schemeId 3).
+The channel does not say how the key was agreed. A payment under another scheme, the base
+scheme, opens the channel, and a profile says how both sides derive the key from it; the spec's
+Section 2.1 lists what a profile must guarantee. The spec gives one profile, for
+[ERC-8441 (schemeId 3)](https://github.com/ethereum/ERCs/pull/2059): every schemeId 3
+payment opens a channel. The announcement stays exactly ERC-8441's, and the channel key comes
+from the same hybrid ML-KEM-1024 and secp256k1 ECDH exchange under its own domain separator.
+This tree assumes ERC-8441's move from ML-KEM-768 to ML-KEM-1024 (see Compatibility with
+schemeId 3).
 
 | | |
 |---|---|
-| meta-address, registered once via ERC-6538 | `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)` = **1 634 B**, as in ERC-8441 |
-| first contact, once per sender and recipient | `epk ‖ ct` 1 601 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 602 B** |
+| keys, registered once via ERC-6538 | ERC-8441's meta-address under schemeId 3, `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)` = **1 634 B**; under schemeId 5, the list of base schemes = **1 B** (`0x03`) |
+| opening, once per channel | an ERC-8441 payment, unchanged: `epk ‖ ct` 1 601 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 602 B** |
 | memo, each later payment | empty `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 B** |
-| announcement gas, Prague | **88 410** for the first contact, **26 961** for a memo |
-| first-time registration gas | **1 240 199** |
-| a whole payment (announce, fund, spend) | **130 410** on a new channel, **68 961** after |
+| announcement gas, Prague | schemeId 3 opening **88 170**, schemeId 5 memo **26 961** |
+| first-time registration gas | schemeId 3 meta-address **1 240 259** (ERC-8441's own), schemeId 5 entry **47 181** |
+| a whole payment (announce, fund, spend) | schemeId 3 opening **130 170**, schemeId 5 memo **68 961** |
 
-The all-nonzero classical baseline is 28 313 gas for a 34 B announcement, so a first contact
-costs 3.12x a classical announcement and a memo 0.95x. In exchange, both sides keep a channel
-key and a counter per counterparty, and a channel has no forward secrecy.
+The all-nonzero classical baseline is 28 313 gas for a 34 B announcement, so an opening
+costs 3.11x a classical announcement and a memo 0.95x. In exchange, both sides keep a channel
+key and a counter per channel, and a channel has no forward secrecy.
 
 The specification is `spec/ERC-WWWW-schemeid5.md`. It is a draft: it has no ERC number and
 no `discussions-to` thread yet, and `schemeId` 5 is not reserved with the ERC-5564 authors.
@@ -42,7 +41,7 @@ no `discussions-to` thread yet, and `schemeId` 5 is not reserved with the ERC-55
 | `crates/core` | errors, the delegation check, the deterministic seed streams used by the vectors and the harness, and schemeId 3's `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
 | `crates/kem` | ML-KEM-1024, over `ml-kem`, checked against NIST's own ACVP cases |
-| `crates/channel` | the scheme itself: keys, first contact, memos, the scanner's channels and window, persistence, and ERC-5564's three methods (`erc5564`) |
+| `crates/channel` | the channel (`lib.rs`): payment secrets, memos, the discovery entry, the scanner's channels and window, persistence; and the schemeId 3 profile (`scheme3`): ERC-8441's keys, combiner, payment and match, and the channel key |
 | `vectors/` | the fixtures, each row saying what it pins and which wrong output it catches |
 | `harness/` | the gas harnesses: real transactions against the pinned contracts, with their receipts |
 | `tools/` | fixture generation, size derivation, and offline snapshot/document checks |
@@ -56,7 +55,8 @@ they match and a sha256 per file, and `tools/check_shared.py` checks them. Five 
 carry the move to ML-KEM-1024 ahead of the schemeId 3 tree, which is meant to take them
 unchanged; the manifest lists them as `ahead_of_scheme3`.
 `pqsa-channel` does not implement `StealthScheme`, which is stateless, and has its own API
-because a channel keeps state.
+because a channel keeps state. `scheme3` implements only the parts of ERC-8441 an opening needs;
+the schemeId 3 tree is the ERC-8441 implementation.
 
 ## Tests
 
@@ -67,7 +67,7 @@ python3 tools/run_selftests.py
 python3 tools/gen_vectors.py --check
 ```
 
-`cargo test` runs the unit tests and `crates/channel/src/spec_vectors.rs`, which runs all 37
+`cargo test` runs the unit tests and `crates/channel/src/spec_vectors.rs`, which runs all 25
 committed vector rows through the implementation.
 `run_selftests.py` runs the three `tools/test-*.py` scripts (sizes, vector generator, snapshot and docs).
 `gen_vectors.py --check` regenerates `vectors/` and compares it to what is committed.
@@ -85,33 +85,45 @@ The committed receipts were measured on Anvil from Foundry 1.5.1-stable (see `ha
 
 The fixtures are generated from `tools/vecprim.py` and `tools/gen_vectors.py`,
 which are **independent** from the reference implementation that they test:
-the payment secrets, the scanner's window and the replay rules are implemented once in Python
-from the specification and once in Rust.
+the payment secrets, the scanner's window, the discovery entry, the schemeId 3 profile and the
+replay rules are implemented once in Python from the specification and once in Rust.
 For ML-KEM: the ciphertexts are of **NIST's own ACVP file**, vendored at `vectors/tier1/`.
 
 ## Compatibility with schemeId 3
 
-- Each scheme has its own keys. Key generation and the meta-address encoding are ERC-8441's,
-  but the spec (Sections 2.1 and 2.3) forbids registering schemeId 5 keys under any other
-  `schemeId`, and a sender MUST NOT pay under schemeId 5 when another registry entry of the
-  recipient contains one of them. `MetaAddress::shares_keys_with` is that check, and V5-26
-  pins it. A wallet deriving keys from one master should use a different seed per scheme, for
-  example `pqsa_core::keygen_seed(master, 5, NAME, j, 128)`.
-- Both schemes use ML-KEM-1024. This tree assumes ERC-8441 moves to it from ML-KEM-768; until
-  that lands, the two specifications differ in parameter set and nothing below holds.
-- A first contact has the same field lengths as a schemeId 3 announcement, 1 601 B of
-  `epk ‖ ct` and a 1-byte view tag; the `schemeId` tells them apart.
-- Neither scheme's scanner matches the other's announcements: the combiner's domain
-  separators differ (`pq-stealth/hybrid-payment/v1` and `pq-stealth/pairwise/v1`). V5-06c
-  checks this for a schemeId 3 announcement.
-- A sender that also implements ERC-8441 follows its Section 2.3, so it pays a recipient
-  registered under both schemeIds under schemeId 3.
+- An opening is an ERC-8441 payment, byte for byte, announced under schemeId 3. An ERC-8441
+  sender that knows nothing of schemeId 5 opens channels it never uses; an ERC-8441 scanner
+  that knows nothing of it finds the opening's payment as usual. V5-13 pins the opening
+  against ERC-8441's payment secret, view tag and address.
+- The recipient's keys are its ERC-8441 keys, registered under schemeId 3. schemeId 5 has no
+  keys of its own: its registry entry only lists the base schemes the recipient opens channels
+  for, and a sender sends memos only if the entry lists 3 (spec Section 2.3, V5-09).
+- `ss_3`, ERC-8441's payment secret, and `k_pairwise` are the same combiner over the same six
+  inputs under different domain separators (`pq-stealth/hybrid-payment/v1` and
+  `pq-stealth/pairwise/v1`), so neither gives the other. Disclosing one payment's `ss_3` does not
+  disclose its channel.
+- Both use ML-KEM-1024. This tree assumes ERC-8441 moves to it from ML-KEM-768; until that
+  lands, the profile does not apply to deployed schemeId 3 payments.
 - The vectors in `section-1.json` have the same values as ERC-8441's.
 - `crates/core`, `crates/ec` and `crates/kem` are meant to be byte-identical to the schemeId 3
   repository's, so a wallet that uses both schemes can build one copy of them, for example with
   a Cargo `[patch]` section pointing both at the same source. `crates/ec` is identical now;
   `crates/core` (its `KEM_NAME` seed label) and `crates/kem` carry the ML-KEM-1024 move first,
   and `check_shared.py --against` reports them as ahead until the schemeId 3 tree takes them.
+
+## Changes from the earlier schemeId 5 draft
+
+The previous draft of this repository (branch `claude/brave-faraday-hwdun7`) specified schemeId 5
+as a complete scheme with its own keys and its own first-contact announcement. This draft
+splits it:
+
+| | earlier draft | here |
+|---|---|---|
+| what opens a channel | a schemeId 5 first contact, the same shape as a schemeId 3 announcement, under its own keys | any base scheme's payment, through a profile; under the schemeId 3 profile, every ERC-8441 payment, unchanged |
+| schemeId 5 registry entry | its own 1 634 B meta-address, which the recipient must not share with schemeId 3 | 1 B per base scheme it accepts memos for |
+| counter 0 | the first contact, with a payment secret derived from the channel key | the opening, with the base scheme's own payment secret; memos start at 1 |
+| ERC-5564's methods | defined for first contacts | not defined: memos need channel state, openings are base-scheme payments |
+| vectors | 31 Section 2 rows | 19, renumbered; ERC-8441's own key and `ek` checks are no longer restated |
 
 ## Differences from the reference channel draft
 
@@ -122,7 +134,7 @@ ERC-8441's conventions instead of that draft's:
 | | reference draft | here |
 |---|---|---|
 | view tag | 8 bytes, the only check on a memo | 1 byte at `metadata[0]`, as in ERC-5564; the announced `stealthAddress` decides every match |
-| first contact | `epk` in `ephemeralPubKey`, `view_tag ‖ ct` in `metadata`, 1 129 B | `epk ‖ ct` in `ephemeralPubKey`, `view_tag` in `metadata`, 1 602 B at ML-KEM-1024, as in ERC-8441, so ERC-5564's token metadata keeps its place |
+| first contact | a separate announcement: `epk` in `ephemeralPubKey`, `view_tag ‖ ct` in `metadata`, 1 129 B | none: a base scheme's payment opens the channel; under the schemeId 3 profile it is ERC-8441's announcement, 1 602 B at ML-KEM-1024, so ERC-5564's token metadata keeps its place |
 | memo | 8 B | 1 B, the view tag |
 | sender randomness | derived from a persisted index | drawn from a CSPRNG, as in ERC-8441 |
 | offset | counter-based retry | range check that fails, as in ERC-8441; a sender skips a counter whose offset fails |
@@ -130,7 +142,7 @@ ERC-8441's conventions instead of that draft's:
 | `SCAN_LOOKAHEAD` | left open | 20, as BIP 44 fixes its gap limit |
 | watch delegation | per-channel `(k_pairwise, next)`, matched on the 8-byte tag | not specified: with a 1-byte tag a watcher would need the addresses |
 | idle channels | three named constants and a margin | a scanner MAY retire an idle channel, MUST NOT show it as live, and SHOULD be able to resume it; no constants |
-| ERC-5564 methods | not defined | defined for first contacts; memos need channel state |
+| ERC-5564 methods | not defined | not defined |
 
 ## Secret ownership
 
@@ -147,15 +159,19 @@ both sends and receives cannot report its own memos as incoming payments by mist
 
 ## Randomness and key seeds
 
-`open_random` is the sender: it draws `esk` and ML-KEM's `m` from the operating system's CSPRNG,
-as the spec's Section 2.4 requires. The seeded `open` takes that randomness as input so the
-vectors and the gas harness are reproducible; it is not a sender for real payments. The harness
-feeds it seeds from SHAKE256 over a fixed secret and a counter. Its keygen seed is derived with
-`keygen_seed` from a fixed master key for schemeId 5, so its keys are not the schemeId 3
-fixture's.
+`scheme3::open_random` is the sender: it draws `esk` and ML-KEM's `m` from the operating
+system's CSPRNG, as ERC-8441 and the spec's Section 3.3 require. The seeded `scheme3::open` takes
+that randomness as input so the vectors and the gas harness are reproducible; it is not a sender
+for real payments. The harness feeds it seeds from SHAKE256 over a fixed secret and a counter.
+Its keygen seed is derived with `keygen_seed` from a fixed master key under this tree's own
+label, so its keys are not the schemeId 3 fixture's.
 
 `keygen_seed` in `crates/core` derives a keygen seed from a 32-byte master key with HKDF-SHA256.
-It is one way to meet the spec's Section 2.1, not part of the standard.
+It is one way to meet ERC-8441's key-generation rules, not part of either standard.
+
+A sender that keeps a channel should also keep the opening's `epk ‖ ct` (1 601 B), so it can
+re-deliver the opening to a recipient who missed it (spec Sections 2.6 and 3.3, and the
+non-normative "Ciphertext transport, re-delivery and key rotation").
 
 ## Licence
 

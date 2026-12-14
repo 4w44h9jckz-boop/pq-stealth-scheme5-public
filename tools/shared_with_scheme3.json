@@ -9,7 +9,7 @@
     "crates/kem/src/acvp.rs": "cc9fb3c442f7813e1719e8f10e42f90650c930e26c25b220fd4f9af6ff4b7d37",
     "crates/kem/src/lib.rs": "0febe77897b1658adbb077eb06b90ff340e5f03f2ac9bd09bdd8076ffbfe5b16",
     "tools/vecprim.py": "085ab5a995090f54c90800d378ad6defa4c80c87efb752508a44ed57bd856206",
-    "vectors/tier1/ml-kem-1024-acvp.json": "2832304fa3368bebcc7abd71aeb3027df29f33fab232c2fef320bed365437cfc",
+    "vectors/tier1/ml-kem-1024-acvp.json": "2cc63e9485d40500a536be4965dfb75709d00d0bf59dc27d8ebd9b48badb13b2",
     "contracts/foundry.toml": "b5ac2d246d48b88a2fe323f08056cc5574db0f1106a8a75ad3d9b7c2dfe4c439",
     "contracts/src/ERC5564Announcer.sol": "88a3c8c67ab7051dc228840362f79429c7e4e5d9ed946b4fe3e2a596e4bcf531",
     "harness/eip7623.py": "fd02556d9e0a203ee4beda11b52a4447afa4e413172a66a663d46a4ff26fb4e6",

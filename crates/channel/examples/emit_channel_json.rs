@@ -1,9 +1,10 @@
-//! Deterministic fixture for the gas benchmarks: one channel, its first contact (counter 0)
-//! and its first memo (counter 1), each with the one-time key that spends it.
+//! Deterministic fixture for the gas benchmarks: a recipient's schemeId 3 meta-address and
+//! schemeId 5 registry entry, then one channel: the schemeId 3 payment that opens it (counter
+//! 0) and its first memo (counter 1), each with the one-time key that spends it.
 //!
 //! The keys and seeds are fixed demonstration values, so this prints REAL private keys for
 //! the demonstration recipient. Never fund them anywhere but a local node.
-use pqsa_channel::{Announcement, Match, NAME, SCHEME_ID, ScannerChannels};
+use pqsa_channel::{Match, NAME, SCHEME_ID, ScannerChannels, scheme3};
 use pqsa_core::SenderState;
 use serde_json::{Value, json};
 
@@ -11,14 +12,19 @@ fn prefixed_hex(bytes: &[u8]) -> String {
     format!("0x{}", hex::encode(bytes))
 }
 
-fn payment(a: &Announcement, m: &Match, master: &pqsa_channel::Master) -> Value {
-    let (address, ephemeral_pub_key, metadata) = a.to_bytes();
+fn payment(
+    (address, ephemeral_pub_key, metadata): ([u8; 20], Vec<u8>, Vec<u8>),
+    scheme_id: u64,
+    m: &Match,
+    master: &pqsa_channel::Master,
+) -> Value {
     assert_eq!(
         address, m.stealth_address,
         "the scanner derives the announced address"
     );
     let key = pqsa_channel::spend_key(master, m).expect("fixture spend key");
     json!({
+        "scheme_id": scheme_id,
         "counter": u64::try_from(m.counter).expect("small counter"),
         "stealth_address": prefixed_hex(&address),
         "spend_key": prefixed_hex(pqsa_channel::spend_key_bytes(&key)),
@@ -28,47 +34,46 @@ fn payment(a: &Announcement, m: &Match, master: &pqsa_channel::Master) -> Value 
 }
 
 fn main() {
-    // The demonstration keygen seed, derived for schemeId 5 from a fixed master key, so the
-    // fixture's keys are its own and not the schemeId 3 fixture's (§2.1).
+    // The demonstration keygen seed, derived from a fixed master key.
     let seed = pqsa_core::keygen_seed(
         &[0x5a; 32],
         SCHEME_ID,
         NAME.as_bytes(),
         0,
-        pqsa_channel::KEYGEN_SEED_BYTES,
+        scheme3::KEYGEN_SEED_BYTES,
     )
     .expect("fixture keygen seed");
-    let (meta, master, tracking) = pqsa_channel::keygen(&seed).expect("fixture key generation");
+    let (meta, master, tracking) = scheme3::keygen(&seed).expect("fixture key generation");
+    let entry = pqsa_channel::registry_entry(&[scheme3::SCHEME_ID]).expect("fixture entry");
+    assert!(pqsa_channel::accepts_memos(&entry, scheme3::SCHEME_ID));
     let mut sender = SenderState::resume(&[0x5a; 32], 0);
     // Draw the next seed until one opens a channel. A rejected seed (about 2^-128) is never
     // reused.
-    let (first_contact, mut channel) = loop {
+    let (opening, mut channel) = loop {
         let seed = sender
-            .draw_seed_untyped(SCHEME_ID, NAME, pqsa_channel::FIRST_CONTACT_SEED_BYTES)
+            .draw_seed_untyped(SCHEME_ID, NAME, scheme3::OPENING_SEED_BYTES)
             .expect("fixture seed");
-        match pqsa_channel::open(&meta, &seed) {
+        match scheme3::open(&meta, &seed) {
             Err(pqsa_core::Error::SeedRejected) => continue,
-            other => break other.expect("fixture first contact"),
+            other => break other.expect("fixture opening"),
         }
     };
     let memo = channel.pay().expect("fixture memo");
 
-    let scanner = pqsa_channel::bind(&tracking, &meta).expect("fixture scanner binding");
+    let scanner = scheme3::bind(&tracking, &meta).expect("fixture scanner binding");
     let mut book = ScannerChannels::default();
-    let fc = Announcement::FirstContact(first_contact);
-    let memo = Announcement::Memo(memo);
-    let m0 = book
-        .scan(&scanner, &fc)
-        .expect("the first contact must scan");
-    let m1 = book.scan(&scanner, &memo).expect("the memo must scan");
+    let m0 = scheme3::admit(&mut book, &scanner, &opening).expect("the opening must scan");
+    let m1 = book.match_memo(&memo).expect("the memo must scan");
     println!(
         "{}",
         json!({
-            "name": "scheme5-demo-v1",
+            "name": "scheme5-demo-v2",
             "scheme_id": SCHEME_ID,
+            "base_scheme_id": scheme3::SCHEME_ID,
             "meta_address": prefixed_hex(&meta.to_bytes()),
-            "first_contact": payment(&fc, &m0, &master),
-            "memo": payment(&memo, &m1, &master),
+            "registry_entry": prefixed_hex(&entry),
+            "opening": payment(opening.to_bytes(), scheme3::SCHEME_ID, &m0, &master),
+            "memo": payment(memo.to_bytes(), SCHEME_ID, &m1, &master),
         })
     );
 }

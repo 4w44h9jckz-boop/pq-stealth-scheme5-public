@@ -61,10 +61,10 @@ def main() -> int:
          "384*4 + 32" in out and "32*(11*4 + 5)" in out, True)
 
     print("\na quoted payload that disagrees with its construction")
-    rc, out = run(('"schemeId 5 first contact":  (SEC1_COMPRESSED + CT + VIEW_TAG,    1_602)',
-                   '"schemeId 5 first contact":  (SEC1_COMPRESSED + CT + VIEW_TAG,    1_601)'))
+    rc, out = run(('"schemeId 3 opening":        (SEC1_COMPRESSED + CT + VIEW_TAG,    1_602)',
+                   '"schemeId 3 opening":        (SEC1_COMPRESSED + CT + VIEW_TAG,    1_601)'))
     case("a wrong payload exits 1", rc, 1)
-    case("and names the row", "schemeId 5 first contact" in out, True)
+    case("and names the row", "schemeId 3 opening" in out, True)
     # The ANNOUNCE_ERC loop and the SHAPES loop both compare a total against the same quoted
     # figure, so either alone catches a wrong quote -- and that redundancy once made the
     # mutation deleting ANNOUNCE_ERC's `bad.append` SURVIVE this suite. Each loop's message
@@ -73,7 +73,7 @@ def main() -> int:
     case("and it is the ANNOUNCE_ERC loop that says so", "derived 1602 != quoted 1601" in out,
          True)
     case("and the SHAPES loop says so too, in its own words",
-         "totals 1602 != §3's 1601" in out, True)
+         "totals 1602 != §4's 1601" in out, True)
 
     print("\nthe view-tag width is load-bearing, and reaches EVERY payload")
     # The failure this case exists for actually happened: the width moved in one file and
@@ -82,47 +82,53 @@ def main() -> int:
     rc, out = run(("VIEW_TAG = 1  ", "VIEW_TAG = 8  "))
     case("widening the view tag exits 1", rc, 1)
     case("the ANNOUNCE_ERC loop names the new total",
-         "schemeId 5 first contact: derived 1609 != quoted 1602" in out, True)
+         "schemeId 3 opening: derived 1609 != quoted 1602" in out, True)
     case("the SHAPES loop names the new field pair",
-         "shape (1601, 8) totals 1609 != §3's 1602" in out, True)
+         "shape (1601, 8) totals 1609 != §4's 1602" in out, True)
 
     print("\nthe shape table -- (ephemeralPubKey, metadata), not the total")
-    rc, out = run(('    "schemeId 5 first contact":  (SEC1_COMPRESSED + CT,  VIEW_TAG),',
-                   '    "schemeId 5 first contact":  (SEC1_COMPRESSED + CT,  VIEW_TAG + 1),'))
+    rc, out = run(('    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),',
+                   '    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG + 1),'))
     case("a shape whose fields do not total the quoted payload exits 1", rc, 1)
     case("and names the shape", "shape (1601, 2) totals 1603" in out, True)
 
     # Two rows sharing a shape is legal ONLY if declared; one appearing quietly is what this
-    # catches. §3's recognition rule would go stale and nothing else would say so. One scheme
-    # ships, so the mutation adds the second -- the detector is what a future scheme walks into.
-    ADD = ('    "schemeId 5 first contact":  (SEC1_COMPRESSED + CT,  VIEW_TAG),\n',
-           '    "schemeId 5 first contact":  (SEC1_COMPRESSED + CT,  VIEW_TAG),\n'
+    # catches. §4's recognition rule would go stale and nothing else would say so. The shipped
+    # rows are all distinct, so the mutation adds a colliding one -- the detector is what a future scheme walks into.
+    ADD = ('    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),\n',
+           '    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),\n'
            '    "a second scheme":            (SEC1_COMPRESSED + CT,  VIEW_TAG),\n')
-    QUOTE = ('    "schemeId 5 first contact":  (SEC1_COMPRESSED + CT + VIEW_TAG,    1_602),\n',
-             '    "schemeId 5 first contact":  (SEC1_COMPRESSED + CT + VIEW_TAG,    1_602),\n'
+    QUOTE = ('    "schemeId 3 opening":        (SEC1_COMPRESSED + CT + VIEW_TAG,    1_602),\n',
+             '    "schemeId 3 opening":        (SEC1_COMPRESSED + CT + VIEW_TAG,    1_602),\n'
              '    "a second scheme":            (SEC1_COMPRESSED + CT + VIEW_TAG,     1_602),\n')
     rc, out = run(QUOTE, ADD)
     case("an undeclared shape collision exits 1", rc, 1)
     case("and names both rows", "UNDECLARED shape collision" in out
-         and "schemeId 5 first contact" in out and "a second scheme" in out, True)
+         and "schemeId 3 opening" in out and "a second scheme" in out, True)
 
     rc, out = run(QUOTE,
-                  ('    "schemeId 5 first contact":  (SEC1_COMPRESSED + CT,  VIEW_TAG),\n',
-                   '    "schemeId 5 first contact":  (SEC1_COMPRESSED + CT,  VIEW_TAG),\n'
+                  ('    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),\n',
+                   '    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),\n'
                    '    "a second scheme":            (SEC1_COMPRESSED,  VIEW_TAG + CT),\n'),
                   ("DECLARED_SHAPE_COLLISIONS: list[tuple[str, str]] = []",
-                   'DECLARED_SHAPE_COLLISIONS = [("schemeId 5 first contact", '
+                   'DECLARED_SHAPE_COLLISIONS = [("schemeId 3 opening", '
                    '"a second scheme")]'))
     case("a declared collision that is not one exits 1", rc, 1)
     case("and says the two are not the same shape", "the same shape and they are" in out, True)
 
     print("\nthe meta-addresses and the registration ratios")
-    rc, out = run(('"schemeId 5": (SPENDING_PK + VIEWING_PK_EC + EK,   1_634)',
-                   '"schemeId 5": (SPENDING_PK + VIEWING_PK_EC + EK,   1_635)'))
+    rc, out = run(('"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_634)',
+                   '"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_635)'))
     case("a wrong meta-address exits 1", rc, 1)
-    case("and names it as a meta-address", "meta-address" in out, True)
+    case("and names it as a meta-address", "schemeId 3 meta-address" in out, True)
 
-    rc, out = run(('"5": (1_634, "24.8")', '"5": (1_634, "24.7")'))
+    # schemeId 5's entry is one byte per base scheme (§2.3). The width is what makes the
+    # registration row a rounding error, so it is a derivation and not a constant.
+    rc, out = run(("BASE_SCHEME_ID_BYTES = 1", "BASE_SCHEME_ID_BYTES = 2"))
+    case("a wider base-scheme id exits 1", rc, 1)
+    case("and names schemeId 5's entry", "schemeId 5 meta-address: derived 2" in out, True)
+
+    rc, out = run(('"3": (1_634, "24.8")', '"3": (1_634, "24.7")'))
     case("a wrong registration ratio exits 1", rc, 1)
     case("and names the schemeId and both ratios",
          "24.8" in out and "24.7" in out, True)
@@ -130,8 +136,8 @@ def main() -> int:
     # The figure this replaced -- "a few hundred gas" -- survived being re-pointed at a
     # payload five times smaller than the one it was calibrated for, because prose carries no
     # check. These cases are what make the replacement falsifiable rather than merely newer.
-    rc, out = run(('REGISTRATION_OVERSTATEMENT = {"1": 3, "5": 77}',
-                   'REGISTRATION_OVERSTATEMENT = {"1": 3, "5": 300}'))
+    rc, out = run(('REGISTRATION_OVERSTATEMENT = {"1": 3, "3": 77, "5": 0}',
+                   'REGISTRATION_OVERSTATEMENT = {"1": 3, "3": 300, "5": 0}'))
     case("a documented overstatement that is not the derived one exits 1", rc, 1)
     case("and names both", "77" in out and "300" in out, True)
 

@@ -76,7 +76,7 @@
         "superseded_eight_byte_width": "feaba572e3c54d12",
         "trailing_byte_of_own_digest": "25",
         "leading_byte_of_H_ss": "d8",
-        "note": "an eight-byte tag is what a design that matches on the tag alone needs; here the announced stealthAddress decides (Section 2.6) and the tag is a one-byte prefilter, as ERC-5564 lays it out. An implementation carrying the wider tag matches nothing"
+        "note": "an eight-byte tag is what a design that matches on the tag alone needs; here the announced stealthAddress decides (Section 2.5) and the tag is a one-byte prefilter, as ERC-5564 lays it out. An implementation carrying the wider tag matches nothing"
       }
     }
   }

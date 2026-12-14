@@ -33,11 +33,12 @@ true` and a `provisional_because`.
 NIST's ACVP keygen, encapsulation and decapsulation cases use different keys, and the
 generator runs no KEM, so the rows use three keys:
 
-- **V5-09's recipient** holds the `(d, z)` of an ACVP keygen case, so its meta-address carries
-  NIST's `ek`. It is not ERC-8441's V3-09 recipient: schemeId 5 has its own keys (Section 2.1).
-- **V5-06's channel key** comes from an ACVP encapsulation case (`ek`, `m`, `ct`, `ss_pq`) and
-  a fixed `esk`. The channel rows V5-20 to V5-24 start from that key and V5-09's `spending_pk`.
-- **V5-14, V5-17 and V5-25** take an ACVP decapsulation case, whose `dk` exists only in
+- **V5-10's recipient** holds the `(d, z)` of an ACVP keygen case, so its schemeId 3
+  meta-address carries NIST's `ek`. It is not ERC-8441's V3-09 recipient.
+- **V5-12's channel key** comes from an ACVP encapsulation case (`ek`, `m`, `ct`, `ss_pq`) and
+  a fixed `esk`. The channel rows V5-01 to V5-08 start from that key and V5-10's
+  `spending_pk`, so they pin the channel without any KEM.
+- **V5-14, V5-15 and V5-16** take an ACVP decapsulation case, whose `dk` exists only in
   expanded form, as the recipient's KEM key, and give `ss_pq` for an implementation that holds
   keys as `(d, z)` seeds.
 
@@ -60,39 +61,31 @@ V1-07's note differs, because it cites this document's sections.
 
 ## 3. Section2 — schemeId 5
 
+Sections 2 and 4 of the ERC (the channel and its wire format) come first, then Section 3 (the
+schemeId 3 profile). ERC-8441's own rows (its key generation, meta-address decoding,
+encapsulation key check and announcement parsing) are ERC-8441's vectors and are not repeated.
+
 | id | claim | given | expect | wrong |
 |---|---|---|---|---|
-| V5-01 | keygen seed is 128 B | 128 B; then 96 B and 127 B | outputs; then errors | accepting a 96-byte seed, a well-formed seed for a scheme with no EC half |
-| V5-02 | keygen MUST reject a seed whose `spending_seed` equals any 32-byte component of the tracking key: `viewing_ec_seed`, `d` or `z` | `spending_seed` copied into each component in turn | error, all three times | comparing against `viewing_ec_seed` alone, which misses the same 32 bytes copied into the KEM seed a scanning service receives |
-| V5-02a | a keygen with no equal component is accepted | a clean delegated object | outputs, no error | rejecting valid keygens: the positive control for V5-02 |
-| V5-03 | meta is 1 634 B and both points are validated | a `0x05`-tagged `viewing_pk_ec` | error at decode | validating only `spending_pk` |
-| V5-04 | `ss_ec` is the x-coordinate alone | `esk`, `viewing_pk_ec` | 32 bytes | the 65-byte point, or the 33-byte compressed form → a different channel key, silently |
-| V5-05 | the channel-key domain separator `"pq-stealth/pairwise/v1"` is the first input, neither appended nor length-prefixed | the IKM | `k_pairwise` | appending it, or length-prefixing it |
-| V5-06 | IKM is exactly `ss_ec ‖ ss_pq ‖ epk ‖ ct ‖ viewing_pk_ec ‖ ek`, in that order | the six parts | `k_pairwise` | any other order, and any omission; the three-field form, and the KEM-only channel key `SHA3-256("pq-stealth/pairwise-pq/v1" ‖ ss_pq)` |
-| V5-06a | `ct` is bound in | two first contacts with the same `epk` and `ss_ec` but different `ct` | different keys | the same key, which loses the combiner's IND-CCA argument |
-| V5-06b | `viewing_pk_ec` is bound in | one `ss_ec` against two registered viewing keys | different keys | the same key |
-| V5-06c | the channel key is not ERC-8441's payment secret, and an ERC-8441 announcement is a skip under schemeId 5 | V5-06's parts, and the schemeId 3 announcement ERC-8441's sender makes from them | different values; skip, nothing retained | reusing `"pq-stealth/hybrid-payment/v1"`, which makes a schemeId 3 announcement open a channel |
-| V5-07 | `epk` MUST be bound in | the parity byte flipped `0x02`↔`0x03` | a different key | the same key: the flipped point has the same x-coordinate |
-| V5-08 | first-contact wire shape | `epk`, `ct`, `k_pairwise` | `epk ‖ ct` 1 601 B in `ephemeralPubKey`, `view_tag(ss_0)` 1 B in `metadata`, `stealthAddress` of `ss_0` | `ct ‖ epk`, the same length as the right answer; or `ct` in `metadata`, which a conforming scanner skips on the `ephemeralPubKey` length |
-| V5-08a | the view tag is `metadata[0]`, and later bytes are ignored | `metadata` = the tag alone, then the tag and ERC-5564's 56-byte native-token block | both parse, to the same tag | requiring `metadata` to be exactly one byte, which skips every sender following ERC-5564's token-metadata recommendation |
-| V5-09 | keygen MUST be deterministic in the seed | a 128-byte seed whose `kem_seed` is ACVP keygen `(d, z)` | the 1 634-byte meta-address, the 96-byte tracking key, the 32-byte master | calling the KEM's randomness-taking keygen and ignoring `kem_seed`: undetectable until the owner restores from seed and can open no channel |
-| V5-10 | `spending_seed` and `viewing_ec_seed` MUST each be a valid secp256k1 scalar | `0`, `n`, `n − 1`, and `viewing_ec_seed = 0` | error, error, accepted, error | reducing mod `n`: `spending_seed = n` becomes `0`, and every payment is spendable by anyone |
-| V5-11 | decoding MUST reject a meta-address length other than 1 634 | 1 633, 1 634, 1 635 | error, accepted, error | slicing with no length check |
-| V5-12 | 33 bytes of the right length can still be a non-point | `0x02 ‖ x` for `x = 5`; then a valid key | error at decode, then accepted | checking the length and tag byte only |
-| V5-13 | `address = keccak256(uncompressed(pk)[1..])[12..32]` | V5-16's `stealth_pk`, both encodings | the 20-byte address and its EIP-55 form | keccak of the compressed form; with the `0x04` prefix; `[0..20]` |
-| V5-14 | a view-tag mismatch at counter 0 is a skip that retains nothing: and decapsulation does not fail | ACVP decapsulation tcId 88, `modified ciphertext`, as the recipient's KEM key; a first contact with the derived address and a wrong tag | 32 bytes and no error; skip, nothing retained; match and retain after correcting only the tag | retaining a channel because decapsulation succeeded, which keeps a channel for every first contact anyone publishes |
-| V5-15 | the `ephemeralPubKey` length selects first contact (1 601) or memo (0), and any other shape is a skip at the entry point | `ephemeralPubKey` of 0, 1, 33, 1 600, 1 601, 1 602 B; `metadata` of 0, 1, 57 B | skip if `metadata` is empty; first contact at 1 601, memo at 0, skip otherwise | raising on a stranger's bytes; or treating a memo's empty field as malformed, which loses every payment after the first |
-| V5-16 | the stealth key pair of the payment at counter 0 | V5-09's spending key and `ss_0`; then `spending_sk = n − 1` | `H(ss_0)`, `stealth_pk`, `stealth_sk`, the address; the sum past `n` reduced mod `n` | a multiplicative tweak; hashing `k_pairwise` instead of `ss_0`, which gives one address for the whole channel; reducing mod 2^256 |
-| V5-17 | the announced `stealthAddress` decides a first contact: a view-tag match with a different address is a skip and retains nothing | ACVP decapsulation tcId 86, `valid decapsulation`, as the recipient's KEM key; the honest address, then the one a sender that hashed the `0x04` prefix announces | match and retain; skip and retain nothing | deciding on the one-byte tag, which lets 1 in 256 foreign first contacts through |
-| V5-18 | a 1 601-byte `ephemeralPubKey` whose `epk` is not a valid point is a skip | `epk` tagged `0x05`, `0x04`, `0x00`; `x = 5`; `x = p + 1` | skip for each; the honest `epk` is processed | raising from the curve library; canonicalising `0x05`, or reducing `x` mod `p` |
-| V5-19 | an `ek` that fails FIPS 203's encapsulation key check is an error, and no first contact is made | ACVP encapsulationKeyCheck tcId 137 (`testPassed: false`), then tcId 136 | error; then an encapsulation | encapsulating anyway, to a key other than the registered one |
-| V5-20 | `ss_i = SHA256("pq-stealth/pairwise-payment/v1" ‖ k_pairwise ‖ u128be(i))` | V5-06's key, counters 0, 1, 2 and 2^64 | four payment secrets and view tags | an 8-byte counter, a little-endian one, or the separator appended: each a different secret, and the counter is never published to correct it |
-| V5-21 | the first contact is the payment at counter 0 | V5-06's key and V5-09's `spending_pk` | `ss_0`, its view tag and its address | deriving the first payment from `k_pairwise` itself, or starting at counter 1; and admitting the channel without deriving the payment, which loses the first payment on every channel |
-| V5-22 | a memo is `stealthAddress`, an empty `ephemeralPubKey` and the view tag, starting at counter 1 | V5-06's key, counters 1 to 3 | three memos of 1-byte payload | a memo at counter 0, which repeats the first contact's address; or the counter on the wire |
-| V5-23 | the window: a memo is tried at every unmatched counter `c ≥ 1` with `h − SCAN_LOOKAHEAD < c ≤ h + SCAN_LOOKAHEAD` | V5-21's channel at `h = 0`, `SCAN_LOOKAHEAD = 20`, memos sent at counters 21, 20, 1, 1, 21, 41, 2, 22 | skip, match 20, match 1, skip, match 21, match 41, skip, match 22 | trying only counters above `h`, which loses out-of-order memos; an unbounded window below `h`; or matching a replayed memo twice |
-| V5-24 | the announced `stealthAddress` decides a memo | V5-21's channel; the memo at counter 1, then with another address | match; skip, and `h` stays 0 | matching memos on the one-byte tag, which foreign memos carry 1 time in 256 per counter tried |
-| V5-25 | a replayed first contact retains one channel and reports no second payment | V5-17's first contact, its memo at counter 1, then the first contact again | match 0, match 1, skip; one channel, `h = 1` | retaining it again, which grows the list or rewinds `h`; or reporting counter 0 twice |
-| V5-26 | a sender MUST NOT pay under schemeId 5 when another registry entry of the recipient contains its `spending_pk`, `viewing_pk_ec` or `ek` | V5-09's meta-address, and seven other entries: the same meta-address, the same `ek` with other points, a schemeId 1 entry with the same `spending_pk`, one with the same `viewing_pk_ec`, an unrelated schemeId 1 entry, ERC-8441's V3-09 meta-address, and an empty entry | do not pay for the first four; pay for the last three | comparing only whole meta-addresses, which misses one key reused in another encoding; or checking only schemeId 3 |
+| V5-01 | `ss_i = SHA256("pq-stealth/pairwise-payment/v1" ‖ k_pairwise ‖ u128be(i))` | V5-12's key, counters 1, 2 and 2^64 | three payment secrets and view tags | an 8-byte counter, a little-endian one, or the separator appended: each a different secret, and the counter is never published to correct it |
+| V5-02 | a memo is `stealthAddress`, an empty `ephemeralPubKey` and the view tag, and memos start at counter 1 | V5-12's key and V5-10's `spending_pk`, counters 1 to 3 | three memos of 1-byte payload | a memo at counter 0, which no scanner tries; or the counter on the wire |
+| V5-03 | the stealth key pair of a memo | V5-10's spending key and `ss_1`; then `spending_sk = n − 1` | `H(ss_1)`, `stealth_pk`, `stealth_sk`, the address; the sum past `n` reduced mod `n` | a multiplicative tweak; hashing `k_pairwise` instead of `ss_1`, which gives one address for the whole channel; reducing mod 2^256 |
+| V5-04 | `address = keccak256(uncompressed(pk)[1..])[12..32]` | V5-03's `stealth_pk`, both encodings | the 20-byte address and its EIP-55 form | keccak of the compressed form; with the `0x04` prefix; `[0..20]` |
+| V5-05 | under schemeId 5 a memo is the only shape: an empty `ephemeralPubKey` and a non-empty `metadata`, and any other shape is a skip at the entry point | `ephemeralPubKey` of 0, 1, 33, 1 601 B; `metadata` of 0, 1, 57 B | memo for 0 B with non-empty `metadata`; skip otherwise | raising on a stranger's bytes; or reading a 1 601-byte field under schemeId 5 as an opening, which only its base scheme's `schemeId` carries |
+| V5-06 | the view tag is `metadata[0]`, and later bytes are ignored | a memo's `metadata` = the tag alone, then the tag and ERC-5564's 56-byte native-token block | both parse, to the same tag | requiring `metadata` to be exactly one byte, which skips every sender following ERC-5564's token-metadata recommendation |
+| V5-07 | the window: a memo is tried at every unmatched counter `c ≥ 1` with `h − SCAN_LOOKAHEAD < c ≤ h + SCAN_LOOKAHEAD` | V5-12's channel just opened, `h = 0`, `SCAN_LOOKAHEAD = 20`, memos sent at counters 21, 20, 1, 1, 21, 41, 2, 22 | skip, match 20, match 1, skip, match 21, match 41, skip, match 22 | trying only counters above `h`, which loses out-of-order memos; an unbounded window below `h`; or matching a replayed memo twice |
+| V5-08 | the announced `stealthAddress` decides a memo | V5-12's channel at `h = 0`; the memo at counter 1, then with another address | match; skip, and `h` stays 0 | matching memos on the one-byte tag, which foreign memos carry 1 time in 256 per counter tried |
+| V5-09 | the schemeId 5 registry entry is a non-empty, strictly increasing list of one-byte base `schemeId`s, none 0 or 5; a sender sends memos on a channel only if the entry lists its base scheme | entries `03`, `0103`, `01`, empty, `00`, `0303`, `0301`, `0305`, for a channel opened under schemeId 3 | memos, memos, no memos, then no memos for the empty and the four malformed entries | sending memos to a recipient that does not list the base scheme, whose scanner opened no channel; or reading a malformed entry leniently |
+| V5-10 | the schemeId 3 profile's recipient keys are ERC-8441's, deterministic in the seed | a 128-byte seed whose `kem_seed` is ACVP keygen `(d, z)` | the 1 634-byte schemeId 3 meta-address, the 96-byte tracking key, the 32-byte master | calling the KEM's randomness-taking keygen and ignoring `kem_seed`: undetectable until the owner restores from seed and can open no channel |
+| V5-11 | the channel-key domain separator `"pq-stealth/pairwise/v1"` is the first input, neither appended nor length-prefixed | the IKM | `k_pairwise` | appending it, or length-prefixing it |
+| V5-12 | IKM is exactly `ss_ec ‖ ss_pq ‖ epk ‖ ct ‖ viewing_pk_ec ‖ ek`, in that order, with `ss_ec` the x-coordinate alone | the six parts, from `esk` and ACVP encapsulation tcId 51 | `k_pairwise` | any other order, and any omission; the three-field form; the KEM-only key `SHA3-256("pq-stealth/pairwise-pq/v1" ‖ ss_pq)`; `ss_ec` as a 33-byte compressed point |
+| V5-12a | `ct` is bound in | two openings with the same `epk` and `ss_ec` but different `ct` | different keys | the same key, which loses the combiner's IND-CCA argument |
+| V5-12b | `viewing_pk_ec` is bound in | one `ss_ec` against two registered viewing keys | different keys | the same key |
+| V5-12c | `epk` is bound in | the parity byte flipped `0x02`↔`0x03` | a different key | the same key: the flipped point has the same x-coordinate |
+| V5-13 | the opening is ERC-8441's schemeId 3 announcement, unchanged, and the channel key is not its payment secret | V5-12's parts | ERC-8441's `ss_3`, its view tag and address, the announcement `announce(3, …)`; `k_pairwise` different from `ss_3` | reusing `"pq-stealth/hybrid-payment/v1"`, which makes the channel key the base payment's secret; or deriving the channel key from `ss_3` alone, which hands the channel to anyone given one payment's secret |
+| V5-14 | the announced `stealthAddress` decides an opening: a matched schemeId 3 payment opens its channel at `h = 0`, and a view-tag match with another address opens nothing | ACVP decapsulation tcId 96, `valid decapsulation`, as the recipient's KEM key; the honest address, then the one a sender that hashed the `0x04` prefix announces | match at counter 0 and the channel opened, its first memo at counter 1; skip, nothing opened | deciding on the one-byte tag, which lets 1 in 256 foreign payments open a channel |
+| V5-15 | a view-tag mismatch is a skip that opens nothing, and decapsulation does not fail | ACVP decapsulation tcId 97, `modified ciphertext`, as the recipient's KEM key; an opening with the derived address and a wrong tag | 32 bytes and no error; skip, nothing opened; match and open after correcting only the tag | opening a channel because decapsulation succeeded, which keeps a channel for every schemeId 3 payment anyone publishes |
+| V5-16 | a replayed opening opens one channel and reports no second payment, and re-delivers the channel to a scanner that missed it | V5-14's opening and its memo at counter 1, in two orders: opening, memo, opening; then memo, opening, memo | match 0, match 1, skip; one channel, `h = 1`. Then skip, match 0, match 1 | opening the channel again, which rewinds `h` or reports counter 0 twice; or refusing a replay outright, which leaves a scanner that missed the opening without its channel |
 
 ## 4. Deliverables, in order
 
@@ -106,8 +99,8 @@ V1-07's note differs, because it cites this document's sections.
 
 | | why a fixture cannot reach it |
 |---|---|
-| role separation (Section 2.7) | a requirement on the shape of state, not an input/output pair. The reference has separate sender and scanner types and role-tagged persistence, unit-tested |
-| a counter whose offset fails | no findable counter makes `H(ss_i)` fail, so the sender's skip (Section 2.5) has no input to pin |
+| role separation (Section 2.6) | a requirement on the shape of state, not an input/output pair. The reference has separate sender and scanner types and role-tagged persistence, unit-tested |
+| a counter whose offset fails | no findable counter makes `H(ss_i)` fail, so the sender's skip (Section 2.4) has no input to pin |
 | sender randomness and counter non-reuse | properties of a sequence of calls |
 | the master-recovery hazard | an assertion about what an implementation must not disclose |
 | recovery with a wider window | a choice of the recovering scanner; the reference tests it as a unit |
