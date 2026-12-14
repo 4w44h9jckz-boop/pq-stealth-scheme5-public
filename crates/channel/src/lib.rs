@@ -1,4 +1,4 @@
-//! schemeId 5: a pairwise channel. One hybrid ML-KEM-768 + ECDH first contact per
+//! schemeId 5: a pairwise channel. One hybrid ML-KEM-1024 + ECDH first contact per
 //! sender–recipient pair, then one-byte memos.
 //!
 //! Specification: `spec/ERC-WWWW-schemeid5.md`. §1 gives the offset, the view tag and the
@@ -6,7 +6,7 @@
 //!
 //! | | first contact | later payments | account |
 //! |---|---|---|---|
-//! | schemeId 5 | 1 122 B, `epk ‖ ct` + view tag | **1 B**, the view tag | plain EOA |
+//! | schemeId 5 | 1 602 B, `epk ‖ ct` + view tag | **1 B**, the view tag | plain EOA |
 //!
 //! A first contact is ALSO the payment at counter 0, and its own view tag and announced address
 //! are what admit the channel (§2.6), so a first payment is one announcement from any account.
@@ -54,7 +54,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pqsa_core::{Bytes32, Error, VIEW_TAG_BYTES, reject_if_spending_key_is_delegated};
 use pqsa_ec::CompressedPoint;
-use pqsa_kem::{Kem, MlKem768};
+use pqsa_kem::{Kem, MlKem1024};
 use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox};
 use sha2::{Digest, Sha256};
 use sha3::Sha3_256;
@@ -74,11 +74,11 @@ pub const KEYGEN_SEED_BYTES: usize = 128;
 /// requires CSPRNG randomness (§2.4); [`open_random`] is the sender for real payments.
 pub const FIRST_CONTACT_SEED_BYTES: usize = 64;
 
-/// Meta-address length: `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1184)`. §2.2.
-pub const META_ADDRESS_BYTES: usize = 66 + MlKem768::EK_BYTES;
+/// Meta-address length: `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)`. §2.2.
+pub const META_ADDRESS_BYTES: usize = 66 + MlKem1024::EK_BYTES;
 
-/// A first contact's `ephemeralPubKey`: `epk` (33) then `ct` (1 088). §3.
-pub const EPHEMERAL_PUB_KEY_BYTES: usize = 33 + MlKem768::CT_BYTES;
+/// A first contact's `ephemeralPubKey`: `epk` (33) then `ct` (1 568). §3.
+pub const EPHEMERAL_PUB_KEY_BYTES: usize = 33 + MlKem1024::CT_BYTES;
 
 /// Width of the per-payment counter in the payment-secret derivation. It is never published.
 /// §2.5. `u128::to_be_bytes` is exactly this encoding.
@@ -135,7 +135,7 @@ pub struct MetaAddress {
     pub spending: CompressedPoint,
     /// ECDH viewing point a first contact's `ss_ec` is computed against.
     pub viewing_ec: CompressedPoint,
-    /// ML-KEM-768 encapsulation key, 1 184 bytes.
+    /// ML-KEM-1024 encapsulation key, 1 568 bytes.
     ek: Vec<u8>,
 }
 
@@ -145,13 +145,13 @@ impl MetaAddress {
     ///
     /// # Errors
     ///
-    /// [`Error::Malformed`] if `ek` is not [`MlKem768::EK_BYTES`] bytes.
+    /// [`Error::Malformed`] if `ek` is not [`MlKem1024::EK_BYTES`] bytes.
     pub fn new(
         spending: CompressedPoint,
         viewing_ec: CompressedPoint,
         ek: Vec<u8>,
     ) -> Result<Self, Error> {
-        if ek.len() != MlKem768::EK_BYTES {
+        if ek.len() != MlKem1024::EK_BYTES {
             return Err(Error::Malformed);
         }
         Ok(Self {
@@ -161,7 +161,7 @@ impl MetaAddress {
         })
     }
 
-    /// ML-KEM-768 encapsulation-key bytes.
+    /// ML-KEM-1024 encapsulation-key bytes.
     #[must_use]
     pub fn ek(&self) -> &[u8] {
         &self.ek
@@ -179,7 +179,7 @@ impl MetaAddress {
     }
 
     /// Whether `other_entry`, the recipient's registry entry under another `schemeId`, contains
-    /// this meta-address's 33-byte `spending_pk`, 33-byte `viewing_pk_ec` or 1184-byte `ek`.
+    /// this meta-address's 33-byte `spending_pk`, 33-byte `viewing_pk_ec` or 1568-byte `ek`.
     /// §2.3: a sender MUST NOT pay under schemeId 5 when this is true for any entry it reads.
     ///
     /// The search is over raw bytes, so it works for any other scheme's encoding: ERC-5564's
@@ -221,7 +221,7 @@ pub struct Master {
 pub struct Tracking {
     /// Viewing scalar.
     pub viewing_ec_seed: Zeroizing<Bytes32>,
-    /// ML-KEM `(d, z)` seed, 64 bytes. Not the 2 400-byte expanded key.
+    /// ML-KEM `(d, z)` seed, 64 bytes. Not the 3 168-byte expanded key.
     pub kem_seed: Zeroizing<Vec<u8>>,
 }
 
@@ -238,7 +238,7 @@ impl Tracking {
     ///
     /// [`Error::Malformed`] if `bytes` is not 96 bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() != 32 + MlKem768::KEYGEN_SEED_BYTES {
+        if bytes.len() != 32 + MlKem1024::KEYGEN_SEED_BYTES {
             return Err(Error::Malformed);
         }
         let viewing: Bytes32 = bytes[..32].try_into().map_err(|_| Error::Malformed)?;
@@ -265,7 +265,7 @@ pub fn keygen(seed: &[u8]) -> Result<(MetaAddress, Master, Tracking), Error> {
     reject_if_spending_key_is_delegated(spending_seed, &seed[32..])?;
     let spending = pqsa_ec::public_point(spending_seed)?;
     let viewing_ec = pqsa_ec::public_point(viewing_ec_seed)?;
-    let (ek, kem_seed) = MlKem768::keygen(&seed[64..])?;
+    let (ek, kem_seed) = MlKem1024::keygen(&seed[64..])?;
     Ok((
         MetaAddress::new(spending, viewing_ec, ek)?,
         Master {
@@ -300,7 +300,7 @@ pub struct Scanner {
 /// [`Error::Malformed`] if `kem_seed` has the wrong length;
 /// [`Error::TrackingKeyMismatch`] if the recomputed key differs from `registered`.
 pub fn verified_ek(kem_seed: &[u8], registered: &[u8]) -> Result<Vec<u8>, Error> {
-    let (ek, _) = MlKem768::keygen(kem_seed)?;
+    let (ek, _) = MlKem1024::keygen(kem_seed)?;
     if ek.as_slice() != registered {
         return Err(Error::TrackingKeyMismatch);
     }
@@ -332,7 +332,7 @@ pub fn bind(tracking: &Tracking, meta: &MetaAddress) -> Result<Scanner, Error> {
 fn scanner_unchecked(viewing_key: &[u8], spending: CompressedPoint) -> Result<Scanner, Error> {
     let tracking = Tracking::from_bytes(viewing_key)?;
     let viewing_pk_ec = pqsa_ec::public_point(&tracking.viewing_ec_seed)?;
-    let (ek, kem_seed) = MlKem768::keygen(&tracking.kem_seed)?;
+    let (ek, kem_seed) = MlKem1024::keygen(&tracking.kem_seed)?;
     Ok(Scanner {
         kem_seed,
         viewing_ec_seed: tracking.viewing_ec_seed,
@@ -390,7 +390,7 @@ pub fn hybrid_combine(
     viewing_pk_ec: &CompressedPoint,
     ek: &[u8],
 ) -> Result<Zeroizing<Bytes32>, Error> {
-    if ct.len() != MlKem768::CT_BYTES || ek.len() != MlKem768::EK_BYTES {
+    if ct.len() != MlKem1024::CT_BYTES || ek.len() != MlKem1024::EK_BYTES {
         return Err(Error::Malformed);
     }
     let mut h = Sha3_256::new();
@@ -470,7 +470,7 @@ pub fn payment_at(
 pub struct FirstContact {
     /// The sender's ephemeral point.
     pub epk: CompressedPoint,
-    /// ML-KEM ciphertext, 1 088 bytes.
+    /// ML-KEM ciphertext, 1 568 bytes.
     ct: Vec<u8>,
     /// `metadata[0]`: the view tag of the payment at counter 0.
     pub view_tag: [u8; VIEW_TAG_BYTES],
@@ -483,14 +483,14 @@ impl FirstContact {
     ///
     /// # Errors
     ///
-    /// [`Error::Malformed`] if `ct` is not [`MlKem768::CT_BYTES`] bytes.
+    /// [`Error::Malformed`] if `ct` is not [`MlKem1024::CT_BYTES`] bytes.
     pub fn new(
         epk: CompressedPoint,
         ct: Vec<u8>,
         view_tag: [u8; VIEW_TAG_BYTES],
         stealth_address: [u8; 20],
     ) -> Result<Self, Error> {
-        if ct.len() != MlKem768::CT_BYTES {
+        if ct.len() != MlKem1024::CT_BYTES {
             return Err(Error::Malformed);
         }
         Ok(Self {
@@ -501,7 +501,7 @@ impl FirstContact {
         })
     }
 
-    /// ML-KEM-768 ciphertext bytes.
+    /// ML-KEM-1024 ciphertext bytes.
     #[must_use]
     pub fn ct(&self) -> &[u8] {
         &self.ct
@@ -523,7 +523,7 @@ pub struct Memo {
 /// A schemeId 5 announcement, as ERC-5564's `Announcement` event carries it. §3.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Announcement {
-    /// `ephemeralPubKey` = `epk ‖ ct`, 1 121 bytes.
+    /// `ephemeralPubKey` = `epk ‖ ct`, 1 601 bytes.
     FirstContact(FirstContact),
     /// `ephemeralPubKey` empty.
     Memo(Memo),
@@ -545,7 +545,7 @@ impl Announcement {
     }
 
     /// Parse ERC-5564 event fields. [`None`] for every shape §2.9 makes a skip: `metadata`
-    /// empty, an `ephemeralPubKey` of neither 0 nor 1 121 bytes, or an `epk` that is not a
+    /// empty, an `ephemeralPubKey` of neither 0 nor 1 601 bytes, or an `epk` that is not a
     /// valid compressed point. Bytes after `metadata[0]` are ignored.
     #[must_use]
     pub fn from_bytes(
@@ -696,7 +696,7 @@ pub fn open_random(meta: &MetaAddress) -> Result<(FirstContact, SenderChannel), 
             Err(Error::NoValidScalar) => continue,
             Err(other) => return Err(other),
         };
-        match finish_open(meta, &esk, epk, MlKem768::encapsulate_random) {
+        match finish_open(meta, &esk, epk, MlKem1024::encapsulate_random) {
             Err(Error::SeedRejected) => continue,
             other => return other,
         }
@@ -724,7 +724,7 @@ pub fn open(meta: &MetaAddress, seed: &[u8]) -> Result<(FirstContact, SenderChan
         Error::NoValidScalar => Error::SeedRejected,
         other => other,
     })?;
-    finish_open(meta, esk, epk, |ek| MlKem768::encapsulate(ek, &seed[32..]))
+    finish_open(meta, esk, epk, |ek| MlKem1024::encapsulate(ek, &seed[32..]))
 }
 
 /// §2.4 once `esk` is chosen: ECDH, encapsulation, the channel key, the payment at counter 0.
@@ -774,7 +774,7 @@ pub struct Match {
 /// first contact is addressed to it. §2.6: the view tag first, then the address decides.
 fn first_contact_match(scanner: &Scanner, fc: &FirstContact) -> Option<Match> {
     let ss_ec = pqsa_ec::ecdh(&scanner.viewing_ec_seed, &fc.epk).ok()?;
-    let ss_pq = MlKem768::decapsulate(&scanner.kem_seed, &fc.ct).ok()?;
+    let ss_pq = MlKem1024::decapsulate(&scanner.kem_seed, &fc.ct).ok()?;
     let k_pairwise = channel_key(
         &ss_ec,
         &ss_pq,

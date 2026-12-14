@@ -1,4 +1,4 @@
-//! ML-KEM-768 via RustCrypto `ml-kem`, derandomised. §1.
+//! ML-KEM-1024 via RustCrypto `ml-kem`, derandomised. §1.
 //!
 //! Keygen is FIPS 203 `KeyGen_internal(d, z)`. [`Kem::encapsulate`] is `Encaps_internal(ek, m)`:
 //! the 32-byte seed is the message `m`, so a fixture that pins `(ek, m)` pins `(ct, ss)`.
@@ -7,17 +7,17 @@
 //! `Decapsulate`.
 
 use ml_kem::kem::Kem as MlKemTrait;
-use ml_kem::{Decapsulate, KeyExport, MlKem768 as MlKem768Params, Seed};
+use ml_kem::{Decapsulate, KeyExport, MlKem1024 as MlKem1024Params, Seed};
 use pqsa_core::{Bytes32, Error};
 use zeroize::Zeroizing;
 
 /// KEM with seeded and random encapsulation. Sizes from FIPS 203 (`tools/derive_sizes.py`).
 pub trait Kem {
-    /// Encapsulation-key length (1 184 for ML-KEM-768).
+    /// Encapsulation-key length (1 568 for ML-KEM-1024).
     const EK_BYTES: usize;
-    /// Ciphertext length (1 088 for ML-KEM-768).
+    /// Ciphertext length (1 568 for ML-KEM-1024).
     const CT_BYTES: usize;
-    /// Keygen seed length: 64-byte `(d, z)`, not the 2 400-byte expanded `dk`. §2.1.
+    /// Keygen seed length: 64-byte `(d, z)`, not the 3 168-byte expanded `dk`. §2.1.
     const KEYGEN_SEED_BYTES: usize;
     /// Encapsulation seed length: 32-byte message `m`.
     const ENCAP_SEED_BYTES: usize;
@@ -62,19 +62,19 @@ pub trait Kem {
     fn decapsulate(dk_seed: &[u8], ct: &[u8]) -> Result<Zeroizing<Bytes32>, Error>;
 }
 
-/// ML-KEM-768 as in FIPS 203.
-pub struct MlKem768;
+/// ML-KEM-1024 as in FIPS 203.
+pub struct MlKem1024;
 
-impl Kem for MlKem768 {
-    const EK_BYTES: usize = 1_184;
-    const CT_BYTES: usize = 1_088;
+impl Kem for MlKem1024 {
+    const EK_BYTES: usize = 1_568;
+    const CT_BYTES: usize = 1_568;
     const KEYGEN_SEED_BYTES: usize = 64;
     const ENCAP_SEED_BYTES: usize = 32;
 
     /// Returns `(ek, dk_seed)` with `dk_seed` the 64-byte input, not the expanded key.
     fn keygen(seed: &[u8]) -> Result<(Vec<u8>, Zeroizing<Vec<u8>>), Error> {
         let dz = Zeroizing::new(Seed::try_from(seed).map_err(|_| Error::Malformed)?);
-        let dk = <MlKem768Params as MlKemTrait>::DecapsulationKey::from_seed(*dz);
+        let dk = <MlKem1024Params as MlKemTrait>::DecapsulationKey::from_seed(*dz);
         let ek = dk.encapsulation_key().to_bytes().to_vec();
         debug_assert_eq!(ek.len(), Self::EK_BYTES);
         Ok((ek, Zeroizing::new(dz.to_vec())))
@@ -82,10 +82,10 @@ impl Kem for MlKem768 {
 
     fn encapsulate(ek: &[u8], seed: &[u8]) -> Result<(Vec<u8>, Zeroizing<Bytes32>), Error> {
         let m = Zeroizing::new(ml_kem::B32::try_from(seed).map_err(|_| Error::Malformed)?);
-        let key = ml_kem::Key::<<MlKem768Params as MlKemTrait>::EncapsulationKey>::try_from(ek)
+        let key = ml_kem::Key::<<MlKem1024Params as MlKemTrait>::EncapsulationKey>::try_from(ek)
             .map_err(|_| Error::Kem)?;
         let ek =
-            <MlKem768Params as MlKemTrait>::EncapsulationKey::new(&key).map_err(|_| Error::Kem)?;
+            <MlKem1024Params as MlKemTrait>::EncapsulationKey::new(&key).map_err(|_| Error::Kem)?;
         let (ct, ss) = ek.encapsulate_deterministic(&m);
         let ss = Zeroizing::new(ss);
         debug_assert_eq!(ct.len(), Self::CT_BYTES);
@@ -97,8 +97,8 @@ impl Kem for MlKem768 {
 
     fn decapsulate(dk_seed: &[u8], ct: &[u8]) -> Result<Zeroizing<Bytes32>, Error> {
         let dz = Zeroizing::new(Seed::try_from(dk_seed).map_err(|_| Error::Malformed)?);
-        let ct = ml_kem::Ciphertext::<MlKem768Params>::try_from(ct).map_err(|_| Error::Kem)?;
-        let dk = <MlKem768Params as MlKemTrait>::DecapsulationKey::from_seed(*dz);
+        let ct = ml_kem::Ciphertext::<MlKem1024Params>::try_from(ct).map_err(|_| Error::Kem)?;
+        let dk = <MlKem1024Params as MlKemTrait>::DecapsulationKey::from_seed(*dz);
         // Implicit rejection: a foreign well-formed ciphertext returns a pseudorandom secret.
         let ss = Zeroizing::new(dk.decapsulate(&ct));
         Ok(Zeroizing::new(

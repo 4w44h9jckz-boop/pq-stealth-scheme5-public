@@ -14,10 +14,10 @@ use crate::{
     spend_key_from, stealth_address_of,
 };
 use pqsa_core::{Bytes32, Error, VIEW_TAG_BYTES};
-use pqsa_kem::{Kem, MlKem768};
+use pqsa_kem::{Kem, MlKem1024};
 
 /// `viewingKey` length: the tracking key `viewing_ec ‖ d ‖ z`. §2.1.
-pub const VIEWING_KEY_BYTES: usize = 32 + MlKem768::KEYGEN_SEED_BYTES;
+pub const VIEWING_KEY_BYTES: usize = 32 + MlKem1024::KEYGEN_SEED_BYTES;
 
 /// What `generateStealthAddress` returns: `(stealthAddress, ephemeralPubKey, viewTag)`.
 pub type GeneratedStealthAddress = ([u8; 20], Vec<u8>, [u8; VIEW_TAG_BYTES]);
@@ -106,7 +106,7 @@ fn counter_zero_secret(
     fc: &crate::FirstContact,
 ) -> Option<zeroize::Zeroizing<Bytes32>> {
     let ss_ec = pqsa_ec::ecdh(&scanner.viewing_ec_seed, &fc.epk).ok()?;
-    let ss_pq = MlKem768::decapsulate(&scanner.kem_seed, fc.ct()).ok()?;
+    let ss_pq = MlKem1024::decapsulate(&scanner.kem_seed, fc.ct()).ok()?;
     let k = crate::channel_key(
         &ss_ec,
         &ss_pq,
@@ -215,7 +215,7 @@ mod tests {
         for bad in [
             Vec::new(),
             epk_ct[..33].to_vec(),
-            epk_ct[..1120].to_vec(),
+            epk_ct[..1600].to_vec(),
             [epk_ct.as_slice(), &[0]].concat(),
             [&[0x05][..], &epk_ct[1..]].concat(),
         ] {

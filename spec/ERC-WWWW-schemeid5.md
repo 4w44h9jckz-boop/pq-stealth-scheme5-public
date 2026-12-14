@@ -1,7 +1,7 @@
 ---
 eip: WWWW
 title: Hybrid post-quantum stealth address channels
-description: ERC-5564 schemeId 5, one hybrid ML-KEM-768 and secp256k1 ECDH first contact per sender and recipient, then one-byte memos
+description: ERC-5564 schemeId 5, one hybrid ML-KEM-1024 and secp256k1 ECDH first contact per sender and recipient, then one-byte memos
 author: namnc (@namnc)
 discussions-to: <ethereum-magicians thread, to be opened>
 status: Draft
@@ -14,12 +14,12 @@ requires: 5564, 6538, 8441
 ## Abstract
 
 [ERC-5564](./eip-5564.md) defines stealth addresses and a `schemeId` namespace, and specifies `schemeId` 1, on secp256k1.
-[ERC-8441](./eip-8441.md) specifies `schemeId` 3, which announces each payment with a Module-Lattice-Based Key-Encapsulation Mechanism (ML-KEM) encapsulation, at parameter set ML-KEM-768, combined with a secp256k1 Elliptic-Curve Diffie-Hellman (ECDH) secret.
-Each such announcement takes about 1.1 kB.
+[ERC-8441](./eip-8441.md) specifies `schemeId` 3, which announces each payment with a Module-Lattice-Based Key-Encapsulation Mechanism (ML-KEM) encapsulation, at parameter set ML-KEM-1024, combined with a secp256k1 Elliptic-Curve Diffie-Hellman (ECDH) secret.
+Each such announcement takes about 1.6 kB.
 This ERC specifies `schemeId` 5, where a sender pays this cost once per recipient.
 The first payment to a recipient, the first contact, carries the encapsulation and the ECDH key, and both parties derive a channel key from it.
 Each later payment to the same recipient, a memo, announces only a one-byte view tag.
-As long as ML-KEM-768 holds, an adversary who later gains access to a quantum computer still cannot tell from the public announcement log who was the receiver.
+As long as ML-KEM-1024 holds, an adversary who later gains access to a quantum computer still cannot tell from the public announcement log who was the receiver.
 
 The scheme protects the announcement layer only. Spending stays vulnerable to a quantum attacker.
 Each stealth address is still an ordinary externally owned account (EOA) controlled by a secp256k1 key.
@@ -29,10 +29,10 @@ In exchange, the sender and the recipient each keep a channel key and a counter 
 
 | | schemeId 5 |
 |---|---|
-| channel key | ML-KEM-768 shared secret combined with a secp256k1 ECDH secret, once per sender and recipient |
-| first contact | 1122 B: an ephemeral public key, an ML-KEM ciphertext and a view tag |
+| channel key | ML-KEM-1024 shared secret combined with a secp256k1 ECDH secret, once per sender and recipient |
+| first contact | 1602 B: an ephemeral public key, an ML-KEM ciphertext and a view tag |
 | later payments | 1 B: the view tag |
-| meta-address | 1250 B, registered once via ERC-6538, encoded as in ERC-8441 |
+| meta-address | 1634 B, registered once via ERC-6538, encoded as in ERC-8441 |
 | spending | secp256k1 Elliptic Curve Digital Signature Algorithm (ECDSA) from a plain EOA |
 
 ## Motivation
@@ -42,8 +42,8 @@ stealth-address announcements are public, permanent, and centralized in one cont
 Under `schemeId` 1, their privacy relies on secp256k1 ECDH,
 so anyone who can later compute discrete logarithms can link every past payment to its recipient.
 ERC-8441 moves the announcement layer to a post-quantum key-encapsulation mechanism (KEM).
-Each of its announcements carries a 1088-byte ML-KEM ciphertext
-and costs about 2.4 times the gas of a classical announcement.
+Each of its announcements carries a 1568-byte ML-KEM ciphertext
+and costs about 3.1 times the gas of a classical announcement.
 
 Many payments go to a recipient the sender has paid before, e.g., salaries, subscriptions or regular suppliers.
 For these payments the key exchange does not need to be repeated.
@@ -83,7 +83,7 @@ and `SHA3-256` is SHA3-256 (FIPS 202)
 while `keccak256` is Ethereum's original Keccak-256.
 - Domain separators are ASCII strings used as written, with no length prefix and no terminator.
 
-ML-KEM-768 is as specified in FIPS 203. We use it as follows:
+ML-KEM-1024 is as specified in FIPS 203. We use it as follows:
 
 - Key generation starts from the 64-byte seed `(d, z)`: `(ek, dk) = ML-KEM.KeyGen_internal(d, z)` (FIPS 203 Algorithm 16).
 The seed can be stored in place of the decapsulation key and only expanded when needed.
@@ -142,8 +142,8 @@ so a `schemeId` 5 channel key and a `schemeId` 3 payment secret are never deriva
 
 1. `ss_ec` MUST be the 32-byte x-coordinate alone.
 2. `epk` and `viewing_pk_ec` MUST be their 33-byte compressed encodings.
-`ct` MUST be the 1088-byte ML-KEM ciphertext as announced,
-and `ek` the 1184-byte encapsulation key as registered.
+`ct` MUST be the 1568-byte ML-KEM ciphertext as announced,
+and `ek` the 1568-byte encapsulation key as registered.
 3. The input order MUST be exactly as shown,
 with `DS` first,
 and the output MUST be the full 32-byte digest.
@@ -184,11 +184,11 @@ so it needs no new verifier and no consensus change.
 ```
 first contact, counter 0:
   sender    : esk, epk    <- a fresh secp256k1 key pair                  (Section 2.4)
-              (ct, ss_pq) <- ML-KEM-768.Encaps(ek)
+              (ct, ss_pq) <- ML-KEM-1024.Encaps(ek)
               k_pairwise  <- hybrid_combine(DS, ECDH(esk, viewing_pk_ec).x, ss_pq,
                                             epk, ct, viewing_pk_ec, ek)
               announce(5, address(ss_0), epk || ct, view_tag(ss_0)); pay the address
-  scanner   : ss_ec <- ECDH(viewing_ec, epk).x;  ss_pq <- ML-KEM-768.Decaps(dk, ct)
+  scanner   : ss_ec <- ECDH(viewing_ec, epk).x;  ss_pq <- ML-KEM-1024.Decaps(dk, ct)
               k_pairwise <- the same hybrid_combine call
               compare the view tag, then the address, of ss_0; retain the channel
 
@@ -232,7 +232,7 @@ Key generation has three outputs:
 
 | output | contents | size | disposition |
 |---|---|---|---|
-| meta-address | `spending_pk || viewing_pk_ec || ek` | 1250 B | published via ERC-6538 (Section 2.2) |
+| meta-address | `spending_pk || viewing_pk_ec || ek` | 1634 B | published via ERC-6538 (Section 2.2) |
 | master key | `spending_sk` | 32 B | never leaves the owner |
 | tracking key | `viewing_ec || d || z` | 96 B | MAY be delegated to a scanning service |
 
@@ -246,11 +246,11 @@ and MUST NOT be used under any other `schemeId` (Section 2.3).
 #### 2.2 Meta-address encoding
 
 ```
-meta = spending_pk(33) || viewing_pk_ec(33) || ek(1184)                       1250 B
+meta = spending_pk(33) || viewing_pk_ec(33) || ek(1568)                       1634 B
 ```
 
-A decoder MUST reject any length other than 1250 bytes.
-In ERC-5564's text form, a meta-address is `st:eth:0x` followed by the 2500 hex digits of `meta`.
+A decoder MUST reject any length other than 1634 bytes.
+In ERC-5564's text form, a meta-address is `st:eth:0x` followed by the 3268 hex digits of `meta`.
 The string does not carry the `schemeId`, so a parser MUST NOT read it as two `schemeId` 1 keys;
 its length tells the two forms apart.
 
@@ -269,7 +269,7 @@ A recipient MUST NOT register under `schemeId` 5 a meta-address whose `spending_
 appears in its entry under another `schemeId`.
 A sender MUST NOT pay under `schemeId` 5
 if any other registry entry it reads for the recipient contains the 33-byte `spending_pk`,
-the 33-byte `viewing_pk_ec` or the 1184-byte `ek` of the recipient's `schemeId` 5 meta-address.
+the 33-byte `viewing_pk_ec` or the 1568-byte `ek` of the recipient's `schemeId` 5 meta-address.
 A scanner MUST process each announcement only under the rules of the `schemeId` it carries,
 with the recipient's keys for that `schemeId`.
 A recipient who clears a `schemeId` SHOULD keep scanning it for payments made before the change.
@@ -296,7 +296,7 @@ A sender MUST draw this randomness from a cryptographically secure random number
 For `esk` it draws 32 bytes, and if they are not a valid scalar, discards them and draws again.
 For the encapsulation it calls `ML-KEM.Encaps(ek)`,
 whose randomness FIPS 203 §3.3 requires to come from an approved random bit generator (RBG)
-with a security strength of at least 192 bits for ML-KEM-768.
+with a security strength of at least 256 bits for ML-KEM-1024.
 If `H(ss_0)` below fails (Section 1), the sender discards both and draws again.
 
 The sender then computes:
@@ -304,7 +304,7 @@ The sender then computes:
 ```
 epk         = SEC1-compressed(esk·G)                                          33 B
 ss_ec       = ECDH(esk, viewing_pk_ec).x                                      32 B
-(ct, ss_pq) = ML-KEM-768.Encaps(ek)                                 1088 B / 32 B
+(ct, ss_pq) = ML-KEM-1024.Encaps(ek)                                1568 B / 32 B
 k_pairwise  = hybrid_combine("pq-stealth/pairwise/v1",
                              ss_ec, ss_pq, epk, ct, viewing_pk_ec, ek)        32 B
 ss_0        = SHA256("pq-stealth/pairwise-payment/v1" || k_pairwise
@@ -360,7 +360,7 @@ since a recipient MAY stop scanning an idle channel (Section 2.7).
 
 Given a tracking key `viewing_ec || d || z` and the recipient's meta-address,
 a scanner processes each announcement under `schemeId` 5 whose fields have the lengths of Section 3.
-A 1121-byte `ephemeralPubKey` is a first contact, and an empty one is a memo.
+A 1601-byte `ephemeralPubKey` is a first contact, and an empty one is a memo.
 
 Before scanning, a scanner SHOULD recompute `viewing_ec·G` and `ek` from the tracking key
 and compare them with the registered values.
@@ -370,9 +370,9 @@ Otherwise a corrupted tracking key fails silently.
 
 ```
 epk        <- ephemeralPubKey[0..33]
-ct         <- ephemeralPubKey[33..1121]
+ct         <- ephemeralPubKey[33..1601]
 ss_ec      <- ECDH(viewing_ec, epk).x
-ss_pq      <- ML-KEM-768.Decaps(dk, ct)                  dk expanded from (d, z)
+ss_pq      <- ML-KEM-1024.Decaps(dk, ct)                 dk expanded from (d, z)
 k_pairwise <- hybrid_combine("pq-stealth/pairwise/v1",
                              ss_ec, ss_pq, epk, ct, viewing_pk_ec, ek)
 ss_0       <- SHA256("pq-stealth/pairwise-payment/v1" || k_pairwise || u128be(0))
@@ -426,7 +426,7 @@ and MUST NOT retain a channel on a successful decapsulation.
 The view tag of a first contact is a function of `k_pairwise`,
 so it cannot be checked before both the ECDH and the decapsulation.
 Every `schemeId` 5 first contact therefore costs a scanner
-at least one ECDH and one ML-KEM-768 decapsulation.
+at least one ECDH and one ML-KEM-1024 decapsulation.
 A memo costs no public-key operation unless a view tag matches.
 
 `announce()` is permissionless, so anyone can replay a real announcement.
@@ -485,18 +485,18 @@ so handing it any one-time key hands it the master key.
 |---|---|
 | `schemeId` other than 5 | not processed under this scheme's rules (Section 2.3) |
 | `metadata` empty | skip |
-| `ephemeralPubKey` neither 0 nor 1121 bytes | skip |
+| `ephemeralPubKey` neither 0 nor 1601 bytes | skip |
 | `epk` not a valid compressed point | skip |
 | view tag mismatch | skip |
 | `H(ss_i)` fails its range check (Section 1) | skip |
 | announced `stealthAddress` differs from the derived address | skip, and a first contact is not retained |
 | first contact for a channel already retained | skip, with no payment reported (Section 2.7) |
 | memo matching no counter in any retained channel's window | skip |
-| decapsulation "fails" | cannot happen, because the 1121-byte check fixes `ct` at 1088 bytes, `dk` is expanded from the scanner's own `(d, z)`, and ML-KEM rejects implicitly |
+| decapsulation "fails" | cannot happen, because the 1601-byte check fixes `ct` at 1568 bytes, `dk` is expanded from the scanner's own `(d, z)`, and ML-KEM rejects implicitly |
 | keygen seed not 128 bytes | error, at key generation |
 | `spending_seed` or `viewing_ec_seed` not a valid scalar | error, at key generation |
 | `spending_seed` equal to `viewing_ec_seed`, `d` or `z` | error, at key generation |
-| meta-address not 1250 bytes, or either point invalid | error, at decoding |
+| meta-address not 1634 bytes, or either point invalid | error, at decoding |
 | `ek` fails FIPS 203's encapsulation input check | error, at encapsulation |
 | `spending_pk`, `viewing_pk_ec` or `ek` found in another registry entry of the recipient (Section 2.3) | error, at the sender, and no first contact is made |
 | a sender's counter would repeat or reach 2^128 - 1 | error, at the sender |
@@ -515,7 +515,7 @@ Hence the methods apply to first contacts only, and memos are scanned as describ
 
 - `generateStealthAddress(stealthMetaAddress)` implements Section 2.4 and returns `address`,
   `epk || ct` as `ephemeralPubKey`, and `view_tag(ss_0)` as `viewTag`.
-  `stealthMetaAddress` is the 1250-byte `meta` of Section 2.2.
+  `stealthMetaAddress` is the 1634-byte `meta` of Section 2.2.
   It returns no channel key, so the channel it opens carries no later payment.
   A sender that keeps the channel implements Section 2.4 directly.
   It receives only the `schemeId` 5 meta-address, so the check of Section 2.3 against the recipient's other entries is the caller's.
@@ -547,11 +547,11 @@ Announcements use ERC-5564's `announce(schemeId, stealthAddress, ephemeralPubKey
 |---|---|---|
 | `schemeId` | 5 | 5 |
 | `stealthAddress` | the address of `ss_0` (Section 2.4), 20 B | the address of `ss_i` (Section 2.5), 20 B |
-| `ephemeralPubKey` | `epk || ct`, exactly 1121 B | empty |
+| `ephemeralPubKey` | `epk || ct`, exactly 1601 B | empty |
 | `metadata` | `view_tag(ss_0)`, then optional ERC-5564 token metadata | `view_tag(ss_i)`, then optional ERC-5564 token metadata |
 
 1. A first contact's `ephemeralPubKey` MUST be exactly `epk || ct`, in that order: `epk` in bytes 0 to 32 and
-   `ct` in bytes 33 to 1120. A memo's `ephemeralPubKey` MUST be empty.
+   `ct` in bytes 33 to 1600. A memo's `ephemeralPubKey` MUST be empty.
 2. The view tag MUST be the first byte of `metadata`, as ERC-5564 requires.
 3. A sender MAY follow the view tag with the 56 bytes of token metadata ERC-5564 recommends.
    `schemeId` 5 gives no meaning to any byte after the first.
@@ -561,7 +561,7 @@ Announcements use ERC-5564's `announce(schemeId, stealthAddress, ephemeralPubKey
    so, as under `schemeId` 1, they are the sender's unauthenticated claim.
 4. The counter appears in no field.
 
-A scanner MUST skip a `schemeId` 5 announcement whose `ephemeralPubKey` is neither 0 nor 1121 bytes
+A scanner MUST skip a `schemeId` 5 announcement whose `ephemeralPubKey` is neither 0 nor 1601 bytes
 or whose `metadata` is empty (Section 2.9).
 Meta-addresses are registered with ERC-6538 `registerKeys(5, meta)` (Section 2.3).
 
@@ -581,7 +581,7 @@ which derive many addresses per sender and recipient from one notification and a
 and by Aztec's tag hopping and Starknet's channels.
 It matters more in the post-quantum setting:
 ML-KEM has no small ciphertext and no cheap partial check,
-so each per-payment announcement costs 1088 bytes to publish and a decapsulation to scan.
+so each per-payment announcement costs 1568 bytes to publish and a decapsulation to scan.
 
 ### Why the first contact is also a payment
 
@@ -633,7 +633,7 @@ and is therefore not retained.
 ML-KEM is new, and so are its implementations.
 With the ECDH half, recovering `k_pairwise` needs both secrets.
 Against a classical adversary the channel is as hard to open as today's ECDH,
-and against a quantum adversary as hard as ML-KEM-768 alone.
+and against a quantum adversary as hard as ML-KEM-1024 alone.
 The ECDH half costs 33 bytes per first contact and nothing per memo.
 
 The meta-address encoding, key generation, offset, view tag and combiner are those of ERC-8441, for the reasons given there,
@@ -681,8 +681,8 @@ The `schemeId` 1 rows use constructed payloads of the same lengths with no zero 
 | schemeId | `ephemeralPubKey` + `metadata` | calldata | gas | pricing rule | vs classical |
 |---|---|---|---|---|---|
 | 1 (classical) | 34 B | 292 B | 28313 | standard | 1.00x |
-| 5, first contact | 1122 B | 1380 B | 69240 | [EIP-7623](./eip-7623.md) floor | 2.45x |
-| 5, first contact with token metadata | 1178 B | 1412 B | 70460 | EIP-7623 floor | 2.49x |
+| 5, first contact | 1602 B | 1860 B | 88410 | [EIP-7623](./eip-7623.md) floor | 3.12x |
+| 5, first contact with token metadata | 1658 B | 1892 B | 89630 | EIP-7623 floor | 3.17x |
 | 5, memo | 1 B | 228 B | 26961 | standard | 0.95x |
 | 5, memo with token metadata | 57 B | 260 B | 27793 | standard | 0.98x |
 
@@ -698,7 +698,7 @@ is two 32-byte words shorter, in calldata and in the event data.
 | schemeId | meta-address | vs schemeId 1's 66 B | gas |
 |---|---|---|---|
 | 1 (classical) | 66 B | 1.0x | 115310 |
-| 5 | 1250 B | 18.9x | 964773 |
+| 5 | 1634 B | 24.8x | 1240199 |
 
 ERC-6538 writes the meta-address to contract storage, one slot per 32 bytes.
 Storage writes make up most of this cost, and it is paid once per recipient.
@@ -708,7 +708,7 @@ A recipient registered under both `schemeId` 3 and `schemeId` 5 pays it for each
 
 | | announce | fund | spend | total gas |
 |---|---|---|---|---|
-| first payment on a channel | 69240 | 21000 | 21000 | 111240 |
+| first payment on a channel | 88410 | 21000 | 21000 | 130410 |
 | each later payment | 26961 | 21000 | 21000 | 68961 |
 
 Each measured payment announces, funds the derived address, and spends from it with the derived key.
@@ -725,8 +725,8 @@ ERC-5564 requires the ERC that standardises a scheme to declare its `schemeId`,
 and this ERC declares `schemeId` 5.
 
 `schemeId` 5 departs from ERC-5564's conventions in three ways.
-First, as in ERC-8441, its 1250-byte meta-address does not have ERC-5564's length `n` or `2n` for `n`-byte keys.
-Second, the `ephemeralPubKey` of a first contact has 1121 bytes instead of one 33-byte point,
+First, as in ERC-8441, its 1634-byte meta-address does not have ERC-5564's length `n` or `2n` for `n`-byte keys.
+Second, the `ephemeralPubKey` of a first contact has 1601 bytes instead of one 33-byte point,
 and that of a memo is empty,
 so a tool that assumes `schemeId` 1 lengths has to branch on `schemeId` first.
 Third, ERC-5564's three methods cover first contacts only (Section 2.10),
@@ -757,7 +757,7 @@ The `V5-` prefix identifies `schemeId` 5 vectors.
 Section 1's rows are ERC-8441's, with the same values.
 `V1-06` was withdrawn in ERC-8441 when counter-based offset retries were removed; the remaining vector identifiers are retained.
 
-ML-KEM-768 values come from NIST's Automated Cryptographic Validation Protocol (ACVP) test data for FIPS 203,
+ML-KEM-1024 values come from NIST's Automated Cryptographic Validation Protocol (ACVP) test data for FIPS 203,
 and each row that uses one names its ACVP test case.
 Every other value follows from this document.
 
@@ -786,10 +786,10 @@ V5-19 takes an encapsulation key that NIST's key check rejects.
 Two vectors from `section-2.json`:
 
 ```
-V5-20  k_pairwise = c620d51a75912824f3f233dd224a69d1665fbe0e95cceff8247fcd1f09540348
-       ss_0       = ee077340bda7eb8b1d9f0de9cb69901ced055195ea2c62faaa80d87743fb62f1
-       ss_1       = a7595e662484696b867f013456bcddbd0990b5c6bcb8083ecf4d314dea60fc7f
-       view_tag   = 89                                                (of ss_1)
+V5-20  k_pairwise = d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0
+       ss_0       = 64ef5cca4a11616dd3e997c7592403162eef0da35317f571b2a5121e1e711c12
+       ss_1       = 2bd6df09e08c918174c6bc74c14efc3f617257a5e86b0a633cb877452b58d3dc
+       view_tag   = c8                                                (of ss_1)
 
 V5-23  SCAN_LOOKAHEAD = 20, h = 0; memos sent at counters 21, 20, 1, 1, 21, 41, 2, 22
        skip, match 20, match 1, skip, match 21, match 41, skip, match 22
@@ -839,9 +839,9 @@ at the cost of one first contact each.
 ### KEM anonymity is assumed
 
 The ERC-6538 registry gives an adversary every candidate encapsulation key.
-If an ML-KEM-768 ciphertext revealed which `ek` it was intended for,
+If an ML-KEM-1024 ciphertext revealed which `ek` it was intended for,
 every first contact, and with it every channel, could be linked to its recipient without decrypting anything.
-`schemeId` 5 therefore assumes that ML-KEM-768 is ANO-CCA
+`schemeId` 5 therefore assumes that ML-KEM-1024 is ANO-CCA
 (anonymous under chosen-ciphertext attack) as well as IND-CCA,
 as ERC-8441 does and for the reasons it gives.
 FIPS 203 does not claim anonymity.
@@ -855,8 +855,8 @@ The view tags and stealth addresses are functions of payment secrets derived fro
 
 A quantum adversary can compute `ss_ec` for every first contact and every registered viewing key,
 hence the security of `k_pairwise`, and of every payment on the channel, relies entirely on `ss_pq`,
-which relies on ML-KEM-768's IND-CCA security and the combiner of Section 1.1.
-Conversely, if ML-KEM-768 is broken classically, `ss_ec` keeps `k_pairwise` secret from a classical adversary.
+which relies on ML-KEM-1024's IND-CCA security and the combiner of Section 1.1.
+Conversely, if ML-KEM-1024 is broken classically, `ss_ec` keeps `k_pairwise` secret from a classical adversary.
 As a channel has no forward secrecy,
 breaking one first contact opens every payment on the channel, past and future,
 while breaking one ERC-8441 announcement opens one payment.
@@ -869,7 +869,7 @@ A CRQC also recovers `spending_sk` from the registered `spending_pk`.
 From then on, anyone who holds a channel key can spend every payment on that channel,
 and that includes a delegated scanner or anyone who has obtained the tracking key.
 What survives a CRQC is the privacy of announcements already published,
-for as long as ML-KEM-768 holds.
+for as long as ML-KEM-1024 holds.
 Funds need a separate migration before that point.
 
 ### Delegated scanning

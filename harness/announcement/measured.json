@@ -8,7 +8,7 @@
   },
   "fixture": {
     "name": "scheme5-demo-v1",
-    "sha256": "c3485423264e23b81089b9f4980fd8fcc43783a3aa11e152dc795f63c37fdc10"
+    "sha256": "8ea19b580fd5b87f01478606becca59b3fede2503d82b9120cf71655bc167eb0"
   },
   "results": [
     {
@@ -29,28 +29,28 @@
       "name": "scheme5_first_contact",
       "scheme_id": 5,
       "kind": "real_sample",
-      "ephemeral_pub_key_bytes": 1121,
+      "ephemeral_pub_key_bytes": 1601,
       "metadata_bytes": 1,
       "payload_zero_bytes": 5,
-      "upper_bound_gas": 69390,
+      "upper_bound_gas": 88560,
       "transaction": {
-        "calldata_bytes": 1380,
-        "zero_bytes": 232,
-        "gas_used": 69240
+        "calldata_bytes": 1860,
+        "zero_bytes": 233,
+        "gas_used": 88410
       }
     },
     {
       "name": "scheme5_first_contact_token_metadata",
       "scheme_id": 5,
       "kind": "real_sample_plus_token",
-      "ephemeral_pub_key_bytes": 1121,
+      "ephemeral_pub_key_bytes": 1601,
       "metadata_bytes": 57,
       "payload_zero_bytes": 31,
-      "upper_bound_gas": 71390,
+      "upper_bound_gas": 90560,
       "transaction": {
-        "calldata_bytes": 1412,
-        "zero_bytes": 234,
-        "gas_used": 70460
+        "calldata_bytes": 1892,
+        "zero_bytes": 235,
+        "gas_used": 89630
       }
     },
     {
@@ -98,9 +98,9 @@
       "for_case": "scheme5_first_contact",
       "kind": "zero_dynamic_fields_probe",
       "transaction": {
-        "calldata_bytes": 1380,
-        "zero_bytes": 1349,
-        "gas_used": 43991
+        "calldata_bytes": 1860,
+        "zero_bytes": 1830,
+        "gas_used": 51070
       }
     },
     {
@@ -108,9 +108,9 @@
       "for_case": "scheme5_first_contact_token_metadata",
       "kind": "zero_dynamic_fields_probe",
       "transaction": {
-        "calldata_bytes": 1412,
-        "zero_bytes": 1381,
-        "gas_used": 44463
+        "calldata_bytes": 1892,
+        "zero_bytes": 1862,
+        "gas_used": 51543
       }
     },
     {

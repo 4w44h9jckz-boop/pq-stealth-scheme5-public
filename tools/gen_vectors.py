@@ -38,7 +38,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vecprim as vp  # noqa: E402
 
 PLAN = Path("vectors/PLAN.md")
-TIER1 = Path("vectors/tier1/ml-kem-768-acvp.json")
+TIER1 = Path("vectors/tier1/ml-kem-1024-acvp.json")
+
+# ML-KEM-1024's lengths, from FIPS 203 with k = 4, du = 11, dv = 5: ek = 384k + 32 and
+# ct = 32(du*k + dv). The expanded dk is dk_pke(384k) || ek || H(ek)(32) || z(32), which is
+# where V5-14 and V5-17 read ek from. `tools/derive_sizes.py` checks the same formulas.
+MLKEM_K = 4
+EK_BYTES = 384 * MLKEM_K + 32
+CT_BYTES = 32 * (11 * MLKEM_K + 5)
+DK_PKE_BYTES = 384 * MLKEM_K
+EK_IN_DK = slice(DK_PKE_BYTES, DK_PKE_BYTES + EK_BYTES)
+H_EK_IN_DK = slice(DK_PKE_BYTES + EK_BYTES, DK_PKE_BYTES + EK_BYTES + 32)
+EK_SOURCE = (f"dk[{EK_IN_DK.start}:{EK_IN_DK.stop}] per FIPS 203's expanded key layout, "
+             f"checked against the H(ek) at dk[{H_EK_IN_DK.start}:{H_EK_IN_DK.stop}]")
 
 # The plan groups this generator builds, in emission order. Every invocation builds all of
 # them: there is no partial run, which is what lets the manifest be REPLACED rather than
@@ -297,9 +309,10 @@ def group_2(t1: dict) -> dict[str, dict]:
     ss_ec = shared_pt[0].to_bytes(32, "big")
 
     # V5-09's recipient, built first so the rows before V5-09 can state their inputs in full:
-    # spending 0x51.., viewing 0x53.., and the (d, z) of ACVP keygen tcId 27, so its ek is
-    # NIST's. ERC-8441's vectors use spending 0x11.., viewing 0x33.. and tcId 26; schemeId 5
-    # has its own keys (Section 2.1), and V5-26 checks the sender's side of that rule.
+    # spending 0x51.., viewing 0x53.., and the (d, z) of the second ACVP keyGen case, so its ek
+    # is NIST's. ERC-8441's vectors use spending 0x11.., viewing 0x33.. and the first keyGen
+    # case; schemeId 5 has its own keys (Section 2.1), and V5-26 checks the sender's side of
+    # that rule.
     spending_seed = bytes([0x51]) * 32
     kg = t1["keygen"][1]
     kem_seed = bytes.fromhex(kg["d"]) + bytes.fromhex(kg["z"])
@@ -312,6 +325,7 @@ def group_2(t1: dict) -> dict[str, dict]:
     spending_pk = vp.encode_compressed(vp.mul(int.from_bytes(spending_seed, "big")))
     spending_pt = vp.decode_compressed(spending_pk)
     meta = spending_pk + viewing_pk_ec + bytes.fromhex(kg["ek"])
+    assert len(ek) == EK_BYTES and len(ct) == CT_BYTES and len(meta) == 66 + EK_BYTES
 
     v["V5-01"] = {"claim": "keygen seed is 128 B",
                   "given": {"lengths": [128, 96, 127],
@@ -345,7 +359,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                    "wrong": {"note": "rejecting valid keygens -- the positive control, "
                                      "without which V5-02 passes on an implementation that "
                                      "rejects everything"}}
-    v["V5-03"] = {"claim": "meta is 1250 B and both points are validated",
+    v["V5-03"] = {"claim": f"meta is {len(meta)} B and both points are validated",
                   "given": {"spending_pk": hx(spending_pk),
                             "viewing_pk_ec_compact_0x05": hx(b"\x05" + viewing_pk_ec[1:]),
                             "meta_address": hx(spending_pk + b"\x05" + viewing_pk_ec[1:]
@@ -505,7 +519,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                   "expect": {"meta_address": hx(meta), "meta_address_bytes": len(meta),
                              "spending_pk": hx(spending_pk),
                              "viewing_pk_ec": hx(viewing_pk_ec),
-                             "ek_at": "meta_address[66:1250]",
+                             "ek_at": f"meta_address[66:{len(meta)}]",
                              "tracking": hx(delegated), "tracking_bytes": len(delegated),
                              "master": hx(spending_seed)},
                   "wrong": {"note": "calling the KEM's randomness-taking keygen and ignoring "
@@ -532,10 +546,12 @@ def group_2(t1: dict) -> dict[str, dict]:
                                     "library that reduces silently turns spending_seed = n "
                                     "into 0, and every payment to the resulting meta-address "
                                     "is spendable by anyone. n - 1 is the positive control"}}
-    v["V5-11"] = {"claim": "decoding MUST reject a meta-address length other than 1250",
-                  "given": {"lengths": [1249, 1250, 1251],
-                            "meta_addresses": {"1249": hx(meta[:-1]), "1250": hx(meta),
-                                               "1251": hx(meta + b"\x00")},
+    n_meta = len(meta)
+    v["V5-11"] = {"claim": f"decoding MUST reject a meta-address length other than {n_meta}",
+                  "given": {"lengths": [n_meta - 1, n_meta, n_meta + 1],
+                            "meta_addresses": {str(n_meta - 1): hx(meta[:-1]),
+                                               str(n_meta): hx(meta),
+                                               str(n_meta + 1): hx(meta + b"\x00")},
                             "meta_addresses_are": "V5-09's meta-address without its last "
                                                   "byte, as it is, and with 0x00 appended"},
                   "expect": {"outcome": "error, accepted, error"},
@@ -580,8 +596,8 @@ def group_2(t1: dict) -> dict[str, dict]:
 
     dc = next(c for c in t1["decapsulation"] if c["reason"] == "modified ciphertext")
     dk_88 = bytes.fromhex(dc["dk"])
-    ek_88 = dk_88[1152:2336]
-    assert hashlib.sha3_256(ek_88).digest() == dk_88[2336:2368], \
+    ek_88 = dk_88[EK_IN_DK]
+    assert hashlib.sha3_256(ek_88).digest() == dk_88[H_EK_IN_DK], \
         "ek is not embedded in this dk where FIPS 203 puts it"
     ct_foreign = bytes.fromhex(dc["c"])
     ss_pq_88 = bytes.fromhex(dc["k"])
@@ -594,8 +610,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                             "acvp_reason": dc["reason"],
                             "dk": ACVP_DK.format(tc=dc["tcId"]),
                             "ek": hx(ek_88),
-                            "ek_source": "dk[1152:2336] per FIPS 203's expanded key layout, "
-                                         "checked against the H(ek) at dk[2336:2368]",
+                            "ek_source": EK_SOURCE,
                             "viewing_ec": hx(v_ec_seed),
                             "viewing_pk_ec": hx(viewing_pk_ec),
                             "spending_pk": hx(spending_pk),
@@ -620,7 +635,8 @@ def group_2(t1: dict) -> dict[str, dict]:
                                     "permissionless, so an error path there is a scanner "
                                     "denial of service (Section 2.9)"}}
 
-    lengths = (0, 1, 33, 1120, 1121, 1122)
+    n_fc = 33 + CT_BYTES
+    lengths = (0, 1, 33, n_fc - 1, n_fc, n_fc + 1)
     v["V5-15"] = {"claim": "the ephemeralPubKey length selects first contact or memo, and "
                            "any other shape is a skip at the entry point, not an error",
                   "given": {"ephemeralPubKey_lengths": list(lengths),
@@ -630,7 +646,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                             "metadatas": {str(n): hx(resized(tag0, n)) for n in (0, 1, 57)},
                             "fields_are": "V5-08's ephemeralPubKey and metadata, cut to each "
                                           "length or padded to it with 0x11 bytes"},
-                  "expect": {"outcome": "skip if metadata is empty; otherwise 1121 bytes is "
+                  "expect": {"outcome": f"skip if metadata is empty; otherwise {n_fc} bytes is "
                                         "a first contact, 0 bytes is a memo, and every other "
                                         "ephemeralPubKey length is a skip"},
                   "wrong": {"note": "raising, or propagating a library exception: anyone can "
@@ -671,8 +687,8 @@ def group_2(t1: dict) -> dict[str, dict]:
 
     dv = next(c for c in t1["decapsulation"] if c["reason"] == "valid decapsulation")
     dk_v = bytes.fromhex(dv["dk"])
-    ek_v = dk_v[1152:2336]
-    assert hashlib.sha3_256(ek_v).digest() == dk_v[2336:2368]
+    ek_v = dk_v[EK_IN_DK]
+    assert hashlib.sha3_256(ek_v).digest() == dk_v[H_EK_IN_DK]
     ct_v = bytes.fromhex(dv["c"])
     ss_pq_v = bytes.fromhex(dv["k"])
     k_v = channel_key(ss_ec, ss_pq_v, epk, ct_v, viewing_pk_ec, ek_v)
@@ -687,8 +703,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                             "acvp_reason": dv["reason"],
                             "dk": ACVP_DK.format(tc=dv["tcId"]),
                             "ek": hx(ek_v),
-                            "ek_source": "dk[1152:2336] per FIPS 203's expanded key layout, "
-                                         "checked against the H(ek) at dk[2336:2368]",
+                            "ek_source": EK_SOURCE,
                             "viewing_ec": hx(v_ec_seed),
                             "viewing_pk_ec": hx(viewing_pk_ec),
                             "spending_pk": hx(spending_pk),
@@ -722,8 +737,8 @@ def group_2(t1: dict) -> dict[str, dict]:
             continue
         raise AssertionError(f"V5-18's {name} decodes")
     vp.decode_compressed(b"\x02" + (1).to_bytes(32, "big"))
-    v["V5-18"] = {"claim": "a 1121-byte ephemeralPubKey whose epk is not a valid compressed "
-                           "point is a skip, not an error",
+    v["V5-18"] = {"claim": f"a {33 + CT_BYTES}-byte ephemeralPubKey whose epk is not a valid "
+                           "compressed point is a skip, not an error",
                   "given": {"ephemeralPubKeys": {name: hx(b + ct)
                                                  for name, b in bad_epks.items()},
                             "honest_ephemeralPubKey": hx(epk + ct),
@@ -890,7 +905,8 @@ def group_2(t1: dict) -> dict[str, dict]:
 
     # V5-26: a sender refuses to pay under schemeId 5 when another registry entry of the
     # recipient contains one of its schemeId 5 keys. ERC-8441's own vector recipient (V3-09:
-    # spending 0x11.., viewing 0x33.., ACVP keygen tcId 26) is one of the unrelated entries.
+    # spending 0x11.., viewing 0x33.., the first ACVP keyGen case) is one of the unrelated
+    # entries.
     def point(byte: int) -> bytes:
         return vp.encode_compressed(vp.mul(int.from_bytes(bytes([byte]) * 32, "big")))
 

@@ -8,7 +8,7 @@
   },
   "fixture": {
     "name": "scheme5-demo-v1",
-    "sha256": "c3485423264e23b81089b9f4980fd8fcc43783a3aa11e152dc795f63c37fdc10"
+    "sha256": "8ea19b580fd5b87f01478606becca59b3fede2503d82b9120cf71655bc167eb0"
   },
   "results": [
     {
@@ -28,13 +28,13 @@
       "name": "scheme5_real_sample",
       "scheme_id": 5,
       "kind": "real_sample",
-      "meta_address_bytes": 1250,
-      "payload_zero_bytes": 3,
-      "upper_bound_gas": 964809,
+      "meta_address_bytes": 1634,
+      "payload_zero_bytes": 10,
+      "upper_bound_gas": 1240319,
       "transaction": {
-        "calldata_bytes": 1380,
-        "zero_bytes": 125,
-        "gas_used": 964773
+        "calldata_bytes": 1764,
+        "zero_bytes": 132,
+        "gas_used": 1240199
       }
     }
   ]

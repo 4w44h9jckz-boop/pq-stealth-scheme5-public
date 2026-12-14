@@ -3,7 +3,7 @@
 Post-quantum stealth-address channels for Ethereum:
 one `schemeId` extending [ERC-5564](https://eips.ethereum.org/EIPS/eip-5564)
 in which a sender pays the post-quantum key exchange once per recipient.
-The first payment, the first contact, carries an ML-KEM-768 encapsulation combined with a
+The first payment, the first contact, carries an ML-KEM-1024 encapsulation combined with a
 secp256k1 ECDH secret (for implementation risk hedging), and both sides derive a channel key from it.
 Each later payment on the channel is a one-byte memo, which costs less gas than a classical
 ERC-5564 announcement.
@@ -13,21 +13,22 @@ hence, the announcement layer is post-quantum, the spending is NOT.
 
 schemeId 5 is the channel version of
 [ERC-8441 (schemeId 3)](https://github.com/ethereum/ERCs/pull/2059), which encapsulates on
-every payment and keeps no state. Both use the same meta-address encoding, key generation,
-offset, view tag and combiner, but each scheme has its own keys: a recipient registered under
-both uses a different meta-address for each.
+every payment and keeps no state. Both use ML-KEM-1024 and the same meta-address encoding, key
+generation, offset, view tag and combiner, but each scheme has its own keys: a recipient
+registered under both uses a different meta-address for each. This tree assumes ERC-8441's
+move from ML-KEM-768 to ML-KEM-1024 (see Compatibility with schemeId 3).
 
 | | |
 |---|---|
-| meta-address, registered once via ERC-6538 | `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1184)` = **1 250 B**, as in ERC-8441 |
-| first contact, once per sender and recipient | `epk ‖ ct` 1 121 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 122 B** |
+| meta-address, registered once via ERC-6538 | `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)` = **1 634 B**, as in ERC-8441 |
+| first contact, once per sender and recipient | `epk ‖ ct` 1 601 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 602 B** |
 | memo, each later payment | empty `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 B** |
-| announcement gas, Prague | **69 240** for the first contact, **26 961** for a memo |
-| first-time registration gas | **964 773** |
-| a whole payment (announce, fund, spend) | **111 240** on a new channel, **68 961** after |
+| announcement gas, Prague | **88 410** for the first contact, **26 961** for a memo |
+| first-time registration gas | **1 240 199** |
+| a whole payment (announce, fund, spend) | **130 410** on a new channel, **68 961** after |
 
 The all-nonzero classical baseline is 28 313 gas for a 34 B announcement, so a first contact
-costs 2.45x a classical announcement and a memo 0.95x. In exchange, both sides keep a channel
+costs 3.12x a classical announcement and a memo 0.95x. In exchange, both sides keep a channel
 key and a counter per counterparty, and a channel has no forward secrecy.
 
 The specification is `spec/ERC-WWWW-schemeid5.md`. It is a draft: it has no ERC number and
@@ -40,7 +41,7 @@ no `discussions-to` thread yet, and `schemeId` 5 is not reserved with the ERC-55
 | `spec/ERC-WWWW-schemeid5.md` | the specification, in the ERCs repository format; its links resolve once it is at `ERCS/erc-WWWW.md` with the vectors under `assets/eip-WWWW/` |
 | `crates/core` | errors, the delegation check, the deterministic seed streams used by the vectors and the harness, and schemeId 3's `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
-| `crates/kem` | ML-KEM-768, over `ml-kem`, checked against NIST's own ACVP cases |
+| `crates/kem` | ML-KEM-1024, over `ml-kem`, checked against NIST's own ACVP cases |
 | `crates/channel` | the scheme itself: keys, first contact, memos, the scanner's channels and window, persistence, and ERC-5564's three methods (`erc5564`) |
 | `vectors/` | the fixtures, each row saying what it pins and which wrong output it catches |
 | `harness/` | the gas harnesses: real transactions against the pinned contracts, with their receipts |
@@ -48,9 +49,12 @@ no `discussions-to` thread yet, and `schemeId` 5 is not reserved with the ERC-55
 | `contracts/` | a readable ERC-5564 announcer source counterpart; the harness pins deployed runtime bytes |
 
 `crates/core`, `crates/ec`, `crates/kem`, `tools/vecprim.py`, the ACVP file, the pinned
-contract bytecode and three harness modules are unchanged copies of the schemeId 3 repository's,
-so their comments cite ERC-8441's sections. `tools/shared_with_scheme3.json` records the
-schemeId 3 commit they match and a sha256 per file, and `tools/check_shared.py` checks them.
+contract bytecode and three harness modules are shared with the schemeId 3 repository, so their
+comments cite ERC-8441's sections. `tools/shared_with_scheme3.json` records the schemeId 3 commit
+they match and a sha256 per file, and `tools/check_shared.py` checks them. Five of them --
+`crates/core/src/lib.rs`, the two `crates/kem` sources, `tools/vecprim.py` and the ACVP file --
+carry the move to ML-KEM-1024 ahead of the schemeId 3 tree, which is meant to take them
+unchanged; the manifest lists them as `ahead_of_scheme3`.
 `pqsa-channel` does not implement `StealthScheme`, which is stateless, and has its own API
 because a channel keeps state.
 
@@ -77,8 +81,7 @@ Gas, against a local Anvil node:
 python3 harness/bench.py all --check
 ```
 
-The committed receipts were computed with revm instead of Anvil (see `harness/README.md`).
-The command above measures them again on Anvil.
+The committed receipts were measured on Anvil from Foundry 1.5.1-stable (see `harness/README.md`).
 
 The fixtures are generated from `tools/vecprim.py` and `tools/gen_vectors.py`,
 which are **independent** from the reference implementation that they test:
@@ -94,16 +97,21 @@ For ML-KEM: the ciphertexts are of **NIST's own ACVP file**, vendored at `vector
   recipient contains one of them. `MetaAddress::shares_keys_with` is that check, and V5-26
   pins it. A wallet deriving keys from one master should use a different seed per scheme, for
   example `pqsa_core::keygen_seed(master, 5, NAME, j, 128)`.
-- A first contact has the same field lengths as a schemeId 3 announcement; the `schemeId` tells them apart.
+- Both schemes use ML-KEM-1024. This tree assumes ERC-8441 moves to it from ML-KEM-768; until
+  that lands, the two specifications differ in parameter set and nothing below holds.
+- A first contact has the same field lengths as a schemeId 3 announcement, 1 601 B of
+  `epk ‖ ct` and a 1-byte view tag; the `schemeId` tells them apart.
 - Neither scheme's scanner matches the other's announcements: the combiner's domain
   separators differ (`pq-stealth/hybrid-payment/v1` and `pq-stealth/pairwise/v1`). V5-06c
   checks this for a schemeId 3 announcement.
 - A sender that also implements ERC-8441 follows its Section 2.3, so it pays a recipient
   registered under both schemeIds under schemeId 3.
 - The vectors in `section-1.json` have the same values as ERC-8441's.
-- `crates/core`, `crates/ec` and `crates/kem` are byte-identical to the schemeId 3 repository's,
-  so a wallet that uses both schemes can build one copy of them, for example with a Cargo
-  `[patch]` section pointing both at the same source.
+- `crates/core`, `crates/ec` and `crates/kem` are meant to be byte-identical to the schemeId 3
+  repository's, so a wallet that uses both schemes can build one copy of them, for example with
+  a Cargo `[patch]` section pointing both at the same source. `crates/ec` is identical now;
+  `crates/core` (its `KEM_NAME` seed label) and `crates/kem` carry the ML-KEM-1024 move first,
+  and `check_shared.py --against` reports them as ahead until the schemeId 3 tree takes them.
 
 ## Differences from the reference channel draft
 
@@ -114,7 +122,7 @@ ERC-8441's conventions instead of that draft's:
 | | reference draft | here |
 |---|---|---|
 | view tag | 8 bytes, the only check on a memo | 1 byte at `metadata[0]`, as in ERC-5564; the announced `stealthAddress` decides every match |
-| first contact | `epk` in `ephemeralPubKey`, `view_tag ‖ ct` in `metadata`, 1 129 B | `epk ‖ ct` in `ephemeralPubKey`, `view_tag` in `metadata`, 1 122 B, as in ERC-8441, so ERC-5564's token metadata keeps its place |
+| first contact | `epk` in `ephemeralPubKey`, `view_tag ‖ ct` in `metadata`, 1 129 B | `epk ‖ ct` in `ephemeralPubKey`, `view_tag` in `metadata`, 1 602 B at ML-KEM-1024, as in ERC-8441, so ERC-5564's token metadata keeps its place |
 | memo | 8 B | 1 B, the view tag |
 | sender randomness | derived from a persisted index | drawn from a CSPRNG, as in ERC-8441 |
 | offset | counter-based retry | range check that fails, as in ERC-8441; a sender skips a counter whose offset fails |

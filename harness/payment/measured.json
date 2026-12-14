@@ -8,7 +8,7 @@
   },
   "fixture": {
     "name": "scheme5-demo-v1",
-    "sha256": "c3485423264e23b81089b9f4980fd8fcc43783a3aa11e152dc795f63c37fdc10"
+    "sha256": "8ea19b580fd5b87f01478606becca59b3fede2503d82b9120cf71655bc167eb0"
   },
   "results": [
     {
@@ -18,9 +18,9 @@
       "counter": 0,
       "transactions": {
         "announce": {
-          "calldata_bytes": 1380,
-          "zero_bytes": 232,
-          "gas_used": 69240
+          "calldata_bytes": 1860,
+          "zero_bytes": 233,
+          "gas_used": 88410
         },
         "fund": {
           "gas_used": 21000

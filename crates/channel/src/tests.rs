@@ -2,14 +2,14 @@
 
 use super::*;
 
-/// Spending scalar 0x11.., viewing scalar, then the `(d, z)` of ACVP keygen tcId 26.
+/// Spending scalar 0x11.., viewing scalar, then the `(d, z)` of ACVP keygen tcId 51.
 fn seed128() -> Vec<u8> {
     let mut out = vec![0x11u8; 32];
     out.extend((0u8..32).map(|i| i.wrapping_mul(7).wrapping_add(3)));
     out.extend(
         hex::decode(concat!(
-            "e582b7d75e6c80b05ae392a1fc9f7153b12390fd99930368cc67a768baebc8a0",
-            "1cdacb8740c0b87c4a379575f187b367cbfa3b300bf591b109f79816e9cbe8f0"
+            "7c8871d318c2c067887104c7e51c86d10f91ce1ebbfdc1c05584468e878d1114",
+            "ef0634e59c78932b723a17fd4053a08b61ceaa9abef3b2b16e0d4babee33a2a0"
         ))
         .unwrap(),
     );
@@ -402,7 +402,7 @@ fn wire_shapes_and_skips() {
         Some(Announcement::FirstContact(fc.clone()))
     );
     assert!(Announcement::from_bytes(&addr, &epk_ct, &[]).is_none());
-    for n in [1usize, 33, 1120, 1122] {
+    for n in [1usize, 33, 1600, 1602] {
         let field = epk_ct
             .iter()
             .copied()
@@ -462,7 +462,7 @@ fn the_channel_key_is_not_schemeid3s_payment_secret() {
     let esk = [0x22u8; 32];
     let epk = pqsa_ec::public_point(&esk).unwrap();
     let ss_ec = pqsa_ec::ecdh(&esk, &meta.viewing_ec).unwrap();
-    let (ct, ss_pq) = MlKem768::encapsulate(meta.ek(), &[0x33; 32]).unwrap();
+    let (ct, ss_pq) = MlKem1024::encapsulate(meta.ek(), &[0x33; 32]).unwrap();
     let k = channel_key(&ss_ec, &ss_pq, &epk, &ct, &meta.viewing_ec, meta.ek()).unwrap();
     let s3 = hybrid_combine(
         b"pq-stealth/hybrid-payment/v1",
@@ -485,7 +485,7 @@ fn a_first_contact_is_not_a_schemeid3_payment() {
     let (meta, _, tracking) = keygen(&seed128()).unwrap();
     let (fc, _) = open(&meta, &[0x33; 64]).unwrap();
     let ss_ec = pqsa_ec::ecdh(&tracking.viewing_ec_seed, &fc.epk).unwrap();
-    let ss_pq = MlKem768::decapsulate(&tracking.kem_seed, fc.ct()).unwrap();
+    let ss_pq = MlKem1024::decapsulate(&tracking.kem_seed, fc.ct()).unwrap();
     let ss3 = hybrid_combine(
         b"pq-stealth/hybrid-payment/v1",
         &ss_ec,

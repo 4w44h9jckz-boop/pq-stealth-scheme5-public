@@ -44,11 +44,11 @@ def tree(plan: str, tier1: dict | None = "keep") -> Path:
     (tmp / "vectors" / "tier1").mkdir(parents=True)
     (tmp / "vectors" / "PLAN.md").write_text(plan, encoding="utf-8")
     if tier1 == "keep":
-        real = ROOT / "vectors/tier1/ml-kem-768-acvp.json"
-        (tmp / "vectors/tier1/ml-kem-768-acvp.json").write_text(
+        real = ROOT / "vectors/tier1/ml-kem-1024-acvp.json"
+        (tmp / "vectors/tier1/ml-kem-1024-acvp.json").write_text(
             real.read_text(encoding="utf-8"), encoding="utf-8")
     elif tier1 is not None:
-        (tmp / "vectors/tier1/ml-kem-768-acvp.json").write_text(
+        (tmp / "vectors/tier1/ml-kem-1024-acvp.json").write_text(
             json.dumps(tier1), encoding="utf-8")
     return tmp
 
@@ -224,19 +224,19 @@ def main() -> int:
     root = tree(plan_of(**{"1": [], "2": ["V5-03", "V5-06a", "V5-08", "V5-14", "V5-17",
                                          "V5-18", "V5-19", "V5-25"]}))
     run(root)
-    acvp = json.loads((root / "vectors/tier1/ml-kem-768-acvp.json").read_text())
+    acvp = json.loads((root / "vectors/tier1/ml-kem-1024-acvp.json").read_text())
     known = {x["ek"] for x in acvp["keygen"]}
     known |= {x[k] for x in acvp["encapsulation"] for k in ("ek", "m", "c", "k")}
     known |= {x[k] for x in acvp["decapsulation"] for k in ("c", "k")}
-    # FIPS 203's expanded dk carries ek at [1152:2336]; V5-14 and V5-17 take it from there.
-    known |= {x["dk"][2 * 1152:2 * 2336] for x in acvp["decapsulation"]}
+    # FIPS 203's expanded dk carries ek at [1536:3104]; V5-14 and V5-17 take it from there.
+    known |= {x["dk"][2 * 1536:2 * 3104] for x in acvp["decapsulation"]}
     known |= {x["ek"] for x in acvp["encapsulation_key_check"]}
     body = json.loads((root / "vectors/section-2.json").read_text())["vectors"]
     # V5-14 must reach the tag check rather than skip on a malformed wire shape.
     v14 = body["V5-14"]
     ann14 = v14["given"]["first_contact"]
     field14 = bytes.fromhex(ann14["ephemeralPubKey"])
-    case("V5-14 uses Section 3's 1121-byte ephemeralPubKey", len(field14), 1121)
+    case("V5-14 uses Section 3's 1601-byte ephemeralPubKey", len(field14), 1601)
     dc14 = next(x for x in acvp["decapsulation"]
                 if x["tcId"] == v14["given"]["acvp_decapsulation_tcId"])
     case("V5-14 carries its ACVP ciphertext after epk", field14[33:].hex(), dc14["c"])
@@ -244,17 +244,18 @@ def main() -> int:
          len(bytes.fromhex(ann14["metadata"])), 1)
     case("V5-14 supplies the announced address",
          len(bytes.fromhex(ann14["stealthAddress"])), 20)
-    # Any 1088- or 1184-byte hex string in the output must be one NIST published, and so must
-    # the ct in a 1121-byte ephemeralPubKey and the ek in a 1250-byte meta-address. A
+    # Any 1568-byte hex string (an ML-KEM-1024 ct or ek) in the output must be one NIST
+    # published, and so must the ct in a 1601-byte ephemeralPubKey and the ek in a 1634-byte
+    # meta-address. A
     # synthesised ciphertext is the one artifact this generator must never produce. Each
     # yield is the places the value may sit: V5-08's wrong ordering puts ct first.
     def long_hex(o):
         if isinstance(o, str) and all(c in "0123456789abcdef" for c in o):
-            if len(o) in (2176, 2368):
+            if len(o) == 2 * 1568:
                 yield (o,)
-            elif len(o) == 2 * 1121:
-                yield (o[2 * 33:], o[:2 * 1088])
-            elif len(o) == 2 * 1250:
+            elif len(o) == 2 * 1601:
+                yield (o[2 * 33:], o[:2 * 1568])
+            elif len(o) == 2 * 1634:
                 yield (o[2 * 66:],)
         elif isinstance(o, dict):
             for x in o.values():

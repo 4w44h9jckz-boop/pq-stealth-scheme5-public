@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 const SECTION_1: &str = include_str!("../../../vectors/section-1.json");
 const SECTION_2: &str = include_str!("../../../vectors/section-2.json");
-const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-768-acvp.json");
+const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-1024-acvp.json");
 
 // V1-06 is withdrawn: §1 does not retry with a counter.
 const SECTION_1_CASES: &[&str] = &["V1-01", "V1-02", "V1-03", "V1-04", "V1-05", "V1-07"];
@@ -50,13 +50,13 @@ fn acvp_case(section: &str, tc_id: u64) -> &'static Value {
         .unwrap_or_else(|| panic!("no ACVP {section} case has tcId {tc_id}"))
 }
 
-/// `ek` out of an ACVP decapsulation case's 2 400-byte expanded `dk`: FIPS 203 puts it at
-/// `dk[1152..2336]`, followed by `H(ek)`.
+/// `ek` out of an ACVP decapsulation case's 3 168-byte expanded `dk`: FIPS 203 puts it at
+/// `dk[1536..3104]`, followed by `H(ek)`.
 fn acvp_ek_of_expanded_dk(case: &Value) -> Vec<u8> {
     let dk = hx(case, "dk");
-    assert_eq!(dk.len(), 2400, "expanded dk");
-    let ek = &dk[1152..2336];
-    assert_eq!(Sha3_256::digest(ek).as_slice(), &dk[2336..2368], "H(ek)");
+    assert_eq!(dk.len(), 3168, "expanded dk");
+    let ek = &dk[1536..3104];
+    assert_eq!(Sha3_256::digest(ek).as_slice(), &dk[3104..3136], "H(ek)");
     ek.to_vec()
 }
 
@@ -333,7 +333,7 @@ fn v5_03_v5_11_v5_12_meta_address_decoding() {
     assert!(MetaAddress::from_bytes(&hx(v3, "meta_address")).is_none());
 
     let v11 = obj(row(section_2(), "V5-11"), "given");
-    for (len, ok) in [(1249, false), (1250, true), (1251, false)] {
+    for (len, ok) in [(1633, false), (1634, true), (1635, false)] {
         let bytes = hx(obj(v11, "meta_addresses"), &len.to_string());
         assert_eq!(MetaAddress::from_bytes(&bytes).is_some(), ok, "{len}");
     }
@@ -416,7 +416,7 @@ fn v5_05_v5_06_the_channel_key() {
     assert_eq!(pqsa_ec::public_point(&esk), Ok(point(&hx(parts, "epk"))));
     let nist = acvp_case("encapsulation", u64_field(g, "acvp_encapsulation_tcId"));
     let (ct, ss_pq) =
-        MlKem768::encapsulate(&hx(parts, "ek"), &hex::decode(s(g, "m")).unwrap()).unwrap();
+        MlKem1024::encapsulate(&hx(parts, "ek"), &hex::decode(s(g, "m")).unwrap()).unwrap();
     assert_eq!(ct, hx(nist, "c"));
     assert_eq!(encode(&*ss_pq), s(parts, "ss_pq"));
 }
