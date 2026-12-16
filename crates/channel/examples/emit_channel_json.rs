@@ -4,7 +4,8 @@
 //!
 //! The keys and seeds are fixed demonstration values, so this prints REAL private keys for
 //! the demonstration recipient. Never fund them anywhere but a local node.
-use pqsa_channel::{Match, NAME, SCHEME_ID, ScannerChannels, scheme3};
+use pqsa_channel::sap::{Match, NAME, SCHEME_ID, ScannerChannels};
+use pqsa_channel::{sap, scheme3};
 use pqsa_core::SenderState;
 use serde_json::{Value, json};
 
@@ -16,18 +17,18 @@ fn payment(
     (address, ephemeral_pub_key, metadata): ([u8; 20], Vec<u8>, Vec<u8>),
     scheme_id: u64,
     m: &Match,
-    master: &pqsa_channel::Master,
+    master: &sap::Master,
 ) -> Value {
     assert_eq!(
         address, m.stealth_address,
         "the scanner derives the announced address"
     );
-    let key = pqsa_channel::spend_key(master, m).expect("fixture spend key");
+    let key = sap::spend_key(master, m).expect("fixture spend key");
     json!({
         "scheme_id": scheme_id,
         "counter": u64::try_from(m.counter).expect("small counter"),
         "stealth_address": prefixed_hex(&address),
-        "spend_key": prefixed_hex(pqsa_channel::spend_key_bytes(&key)),
+        "spend_key": prefixed_hex(sap::spend_key_bytes(&key)),
         "ephemeral_pub_key": prefixed_hex(&ephemeral_pub_key),
         "metadata": prefixed_hex(&metadata),
     })
@@ -44,8 +45,8 @@ fn main() {
     )
     .expect("fixture keygen seed");
     let (meta, master, tracking) = scheme3::keygen(&seed).expect("fixture key generation");
-    let entry = pqsa_channel::registry_entry(&[scheme3::SCHEME_ID]).expect("fixture entry");
-    assert!(pqsa_channel::accepts_memos(&entry, scheme3::SCHEME_ID));
+    let entry = sap::registry_entry(&[scheme3::SCHEME_ID]).expect("fixture entry");
+    assert!(sap::accepts_memos(&entry, scheme3::SCHEME_ID));
     let mut sender = SenderState::resume(&[0x5a; 32], 0);
     // Draw the next seed until one opens a channel. A rejected seed (about 2^-128) is never
     // reused.

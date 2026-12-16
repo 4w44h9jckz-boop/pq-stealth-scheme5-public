@@ -425,12 +425,12 @@ On the secparam note's properties:
   A payer knows the address it paid and sees when it is spent.
   The channel adds nothing here: the payer sent every memo on its channel.
 
-## 10. How the repository would split
+## 10. How the repository splits
 
-This is **proposed**.
-Nothing has moved yet.
+The code is split (step 1 below).
+The specification and the vectors are not yet: their rows are **proposed**.
 
-| today | goes to |
+| specification and vectors | go to |
 |---|---|
 | §1, common definitions | SAP |
 | §2.1, profile requirements | B (Section 5) |
@@ -442,20 +442,35 @@ Nothing has moved yet.
 | §3, the `schemeId` 3 profile | B: the ERC-8441 key source |
 | §4, wire format | SAP and D |
 | Rationale, "Ciphertext transport, re-delivery and key rotation" | D and A |
-| `crates/channel/src/lib.rs`: `payment_secret`, the window, `SenderChannel`, `ScannerChannel(s)`, persistence | a core module |
-| `lib.rs`: `view_tag_of`, `offset_of`, the address, `payment_at`, `Memo`, `spend_key`, `Master` | a `sap` module |
-| `lib.rs`: `base_schemes`, `accepts_memos`, `registry_entry` | E |
-| `crates/channel/src/scheme3.rs` | B: the ERC-8441 key source |
 | V5-01, secrets per counter | C |
 | V5-02 to V5-06, V5-08, memos and the address | SAP |
 | V5-07, the window | C, with SAP's match test |
 | V5-09, the entry | E |
 | V5-10 to V5-16, keys, combiner and opening | B |
 
+The code in `crates/channel` is split this way:
+
+| module | part | holds |
+|---|---|---|
+| `pairwise.rs` | C, the core | `stream_secret`; `Counter`, a sender's counter on one stream; `Window`, a scanner's window on one stream; `SCAN_LOOKAHEAD`; the role tags |
+| `sap.rs` | SAP, `schemeId` 5 | §1; `payment_secret`, which is `stream_secret` under SAP's label; the registry entry (§2.3); `Memo`; `SenderChannel`, `ScannerChannel` and `ScannerChannels`; `Match`; `spend_key` |
+| `scheme3.rs` | B, the ERC-8441 key source | unchanged, apart from its imports |
+
+This differs from the first plan in two places:
+
+- `SenderChannel` and `ScannerChannel` are in `sap`, not the core.
+  They hold the recipient's spending point and apply SAP's match test.
+  Each is a channel key and a spending point around the core's `Counter` or `Window`.
+- The registry entry is in `sap`, because the `schemeId` 5 entry is SAP's list of key sources (Section 8).
+
+There is no usage-profile trait yet, because there is one usage profile.
+The note profile (step 3) is where a second one would show what the trait needs.
+The persisted records are byte-for-byte what they were before the split, and a unit test pins them.
+
 The steps, in order.
 Each step keeps every existing vector passing.
 
-1. Split the code into core, `sap` and a key-source module, with no change in behaviour.
+1. Split the code into core, `sap` and a key-source module, with no change in behaviour. **Done.**
 2. Split the specification the same way, with no change to what it requires.
 3. Add SAP's reply stream and the note profile, with new vectors.
 4. Add a blob-carried ERC-8441 key source, with its detection and recovery paths (Section 6).

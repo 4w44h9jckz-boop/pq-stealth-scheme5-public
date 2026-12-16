@@ -1,5 +1,9 @@
 //! The schemeId 3 profile (§3): every ERC-8441 payment also opens a channel.
 //!
+//! In `spec/ARCHITECTURE.md`'s terms this is a key-source profile (B): it gives the pairwise
+//! core ([`crate::pairwise`]) its channel key, and hands the channel to the SAP usage profile
+//! ([`crate::sap`]) through [`SenderChannel::new`] and [`ScannerChannels::open`].
+//!
 //! An ERC-8441 sender encapsulates to the recipient's ML-KEM-1024 key and combines the KEM and
 //! ECDH secrets into its payment secret under `"pq-stealth/hybrid-payment/v1"`. This profile
 //! derives the channel key from the same six inputs under `"pq-stealth/pairwise/v1"` (§3.2).
@@ -23,7 +27,7 @@ use pqsa_kem::{Kem, MlKem1024};
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 
-use crate::{Master, Match, ScannerChannels, SenderChannel, stealth_address_of, view_tag_of};
+use crate::sap::{Master, Match, ScannerChannels, SenderChannel, stealth_address_of, view_tag_of};
 
 /// The base scheme this profile opens channels from: ERC-8441's `schemeId`.
 pub const SCHEME_ID: u64 = 3;

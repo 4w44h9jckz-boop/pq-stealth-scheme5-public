@@ -1,8 +1,11 @@
 //! Unit tests. The conformance vectors run in `spec_vectors.rs`.
 
+use super::pairwise::*;
+use super::sap::*;
 use super::scheme3::{self, MetaAddress, Opening, Scanner};
-use super::*;
+use pqsa_core::Error;
 use pqsa_kem::{Kem, MlKem1024};
+use zeroize::Zeroizing;
 
 /// Spending scalar 0x11.., viewing scalar, then the `(d, z)` of ACVP keygen tcId 51.
 fn seed128() -> Vec<u8> {
@@ -55,7 +58,7 @@ fn a_channel_from_any_shared_key_carries_memos_from_counter_1() {
     let spending = pqsa_ec::public_point(&[0x11; 32]).unwrap();
     let k = [0x5c; 32];
     let mut sender = SenderChannel::new(Zeroizing::new(k), spending);
-    assert_eq!(sender.next_counter(), FIRST_MEMO_COUNTER);
+    assert_eq!(sender.next_counter(), FIRST_COUNTER);
     let mut book = ScannerChannels::default();
     assert!(book.open(&k, spending));
     assert!(!book.open(&k, spending), "a key is held once");
@@ -578,4 +581,35 @@ fn a_counter_whose_offset_fails_is_skipped_by_the_sender() {
         assert_eq!(ch.next_counter(), want);
         ch.pay().unwrap();
     }
+}
+
+/// The persisted records' bytes, pinned. They were recorded before the crate was split into
+/// `pairwise` and `sap`, so the split, and any later refactor, cannot change them unnoticed:
+/// a wallet restores what an earlier build wrote.
+#[test]
+fn persisted_records_keep_their_bytes() {
+    // The crate example's public seed, and a fixed opening seed.
+    let seed: Vec<u8> = (0u8..128)
+        .map(|i| i.wrapping_mul(7).wrapping_add(3))
+        .collect();
+    let (meta, _, tracking) = scheme3::keygen(&seed).unwrap();
+    let (opening, mut ch) = scheme3::open(&meta, &[0x11; 64]).unwrap();
+    let memos: Vec<Memo> = (0..4).map(|_| ch.pay().unwrap()).collect();
+    let scanner = scheme3::bind(&tracking, &meta).unwrap();
+    let mut book = ScannerChannels::default();
+    scheme3::admit(&mut book, &scanner, &opening).unwrap();
+    book.match_memo(&memos[0]).unwrap();
+    book.match_memo(&memos[3]).unwrap();
+    // Sender: role, key, spending point, next counter 5.
+    assert_eq!(
+        hex::encode(&*ch.to_bytes()),
+        "017632edf758361155ce9da490b781321e4fe4a35cafee6a2fbaa24f2913c8dfe703f324133f92f203537cd7f9c4f1cf1078020159111a18457809ce3c11950d87eb00000000000000000000000000000005"
+    );
+    // Scanner: role, key, spending point, then the window: high 4, lookahead 20, and the
+    // bitmap 0x19 marking counters 4, 1 and 0 matched (bits 0, 3 and 4). Counter 0 is the
+    // opening's.
+    assert_eq!(
+        hex::encode(&*book.iter().next().unwrap().to_bytes()),
+        "027632edf758361155ce9da490b781321e4fe4a35cafee6a2fbaa24f2913c8dfe703f324133f92f203537cd7f9c4f1cf1078020159111a18457809ce3c11950d87eb0000000000000000000000000000000400000014190000"
+    );
 }

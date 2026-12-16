@@ -4,13 +4,18 @@
 //! this crate. The module sits under `src/` so it can reach the crate-private seams the
 //! expanded-key rows need (they start from a given `ss_pq`).
 
+use super::pairwise::*;
+use super::sap::*;
 use super::scheme3::{self, MetaAddress, Opening};
-use super::*;
+use pqsa_core::{Bytes32, Error};
+use pqsa_ec::CompressedPoint;
 use pqsa_kem::{Kem, MlKem1024};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sha3::Sha3_256;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
+use zeroize::Zeroizing;
 
 const SECTION_1: &str = include_str!("../../../vectors/section-1.json");
 const SECTION_2: &str = include_str!("../../../vectors/section-2.json");

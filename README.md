@@ -42,7 +42,7 @@ no `discussions-to` thread yet, and `schemeId` 5 is not reserved with the ERC-55
 | `crates/core` | errors, the delegation check, the deterministic seed streams used by the vectors and the harness, and schemeId 3's `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
 | `crates/kem` | ML-KEM-1024, over `ml-kem`, checked against NIST's own ACVP cases |
-| `crates/channel` | the channel (`lib.rs`): payment secrets, memos, the discovery entry, the scanner's channels and window, persistence; and the schemeId 3 profile (`scheme3`): ERC-8441's keys, combiner, payment and match, and the channel key |
+| `crates/channel` | the channel, split as `spec/ARCHITECTURE.md` describes: the pairwise core (`pairwise`): stream secrets, the sender's counter, the scanner's window, role tags; the SAP usage profile, schemeId 5 (`sap`): payment secrets, memos, the discovery entry, the sender's and scanner's channels, persistence, the spend key; and the schemeId 3 key source (`scheme3`): ERC-8441's keys, combiner, payment and match, and the channel key |
 | `vectors/` | the fixtures, each row saying what it pins and which wrong output it catches |
 | `harness/` | the gas harnesses: real transactions against the pinned contracts, with their receipts |
 | `tools/` | fixture generation, size derivation, and offline snapshot/document checks |
@@ -148,9 +148,11 @@ ERC-8441's conventions instead of that draft's:
 ## Secret ownership
 
 Owned seeds, shared secrets, channel keys and offsets use `zeroize::Zeroizing`; spending keys use
-`secrecy::SecretBox<[u8; 32]>`. Borrow signer input with `pqsa_channel::spend_key_bytes(&key)`.
-Persisted channel records (`SenderChannel::to_bytes`, `ScannerChannel::to_bytes`) are secret and
-are returned as `Zeroizing<Vec<u8>>`. The aggregate secret types redact their `Debug` output.
+`secrecy::SecretBox<[u8; 32]>`. Borrow signer input with
+`pqsa_channel::sap::spend_key_bytes(&key)`. Persisted channel records
+(`sap::SenderChannel::to_bytes`, `sap::ScannerChannel::to_bytes`) are secret and are returned as
+`Zeroizing<Vec<u8>>`. Their bytes are pinned by a unit test. The aggregate secret types redact
+their `Debug` output.
 
 ## Sender and scanner channels
 
