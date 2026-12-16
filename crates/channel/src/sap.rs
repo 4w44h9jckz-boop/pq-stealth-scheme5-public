@@ -536,7 +536,7 @@ impl ScannerChannels {
         true
     }
 
-    /// Stop deriving for a channel and return it, so it can be persisted and resumed (§2.6).
+    /// Stop deriving for a channel and return it, so it can be persisted and resumed (ERC-PPPP §7).
     /// A retired channel MUST NOT be presented to the user as live.
     pub fn retire(&mut self, key: &Bytes32) -> Option<ScannerChannel> {
         self.channels.remove(key)
