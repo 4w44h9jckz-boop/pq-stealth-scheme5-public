@@ -53,18 +53,18 @@ def _nonzero(length: int) -> bytes:
 def _cases(context: Context) -> list[Case]:
     """One measured row per schemeId, each with its own fresh registrant.
 
-    Under the schemeId 3 profile a recipient registers twice: ERC-8441's meta-address under
+    With ERC-KKKK's schemeId 3 key source a recipient registers twice: ERC-8441's meta-address under
     schemeId 3 (the keys channels are opened to), and schemeId 5's entry, the list of base
-    schemes it accepts memos for (Section 2.3). Both are the real fixture bytes. schemeId 1
+    schemes it accepts memos for (ERC-WWWW Section 3). Both are the real fixture bytes. schemeId 1
     has no fixture, so its row is CONSTRUCTED at the right width with no zero byte -- a
     reference point, not a sample. The all-nonzero cost of each is derived in
     `harness/eip7623.py` rather than registered a second time.
     """
     fixture = context.fixture
     if len(fixture.meta_address) != derive_sizes.META["schemeId 3"][0]:
-        raise RuntimeError("fixture meta-address does not match Section 3.1's width")
+        raise RuntimeError("fixture meta-address does not match ERC-KKKK Section 3's width")
     if len(fixture.registry_entry) != derive_sizes.META["schemeId 5"][0]:
-        raise RuntimeError("fixture registry entry does not match Section 2.3's width")
+        raise RuntimeError("fixture registry entry does not match ERC-WWWW Section 3's width")
     return [
         Case(
             "classical_reference",

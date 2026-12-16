@@ -61,6 +61,15 @@ def run(root: Path, *extra: str) -> tuple[int, str]:
 
 HDR = "| id | claim | given | expect | wrong |\n|---|---|---|---|---|\n"
 
+# Every supported section, empty: a plan must name all of them, so a case about one section
+# starts from this and fills that one in.
+EMPTY = {"1": [], "2": [], "3": [], "4": []}
+
+
+def only(**groups: list[str]) -> dict[str, list[str]]:
+    """EMPTY with the given sections filled in, in EMPTY's order."""
+    return {**EMPTY, **groups}
+
 
 def pin_section_1() -> None:
     """§1 against `vectors/section-1.json`, including the range check's failures."""
@@ -129,7 +138,7 @@ def main() -> int:
     case("its EIP-55 form", vp.eip55(vp.address_of(vp.G)),
          "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf")
 
-    print("\nthe curve's rejections, which §2.2 turns on")
+    print("\nthe curve's rejections, which ERC-8441 §2.2 turns on")
     g = vp.encode_compressed(vp.G)
     for tag, why in ((0x04, "uncompressed tag"), (0x05, "SEC1 compact"), (0x01, "nonsense")):
         try:
@@ -149,14 +158,14 @@ def main() -> int:
     pin_section_1()
 
     print("\nthe row list comes from the plan, not from the generator")
-    rc, out = run(tree(plan_of(**{"1": ["V1-01"], "2": []})))
+    rc, out = run(tree(plan_of(**only(**{"1": ["V1-01"]}))))
     case("a plan naming one §1 row emits one", "Section1: 1/1 slot(s)" in out, True)
-    rc, out = run(tree(plan_of(**{"1": ["V1-01", "V1-01"], "2": []})))
+    rc, out = run(tree(plan_of(**only(**{"1": ["V1-01", "V1-01"]}))))
     case("a plan listing the same id twice exits 1", rc, 1)
     case("and names the id and the count",
          "Section1 V1-01 (2 times)" in out and "more than once" in out, True)
     # A row the plan lists and the builder does not build must FAIL, not be skipped.
-    rc, out = run(tree(plan_of(**{"1": ["V1-01", "V1-99"], "2": []})))
+    rc, out = run(tree(plan_of(**only(**{"1": ["V1-01", "V1-99"]}))))
     case("a plan row the generator cannot build exits 1", rc, 1)
     case("and it is named", "Section1 V1-99" in out, True)
     case("and the message says silence is the worse outcome",
@@ -164,18 +173,32 @@ def main() -> int:
 
     print("\nthe supported group set is fail-closed")
     import gen_vectors as gv  # noqa: E402  -- always present; it is the tool under test
-    case("the generator supports exactly the shipped sections", gv.GROUPS, ("1", "2"))
+    case("the generator supports exactly the shipped sections", gv.GROUPS,
+         ("1", "2", "3", "4"))
     rc, out = run(tree(plan_of(**{"1": ["V1-01"]})))
     case("a missing supported section exits 1", rc, 1)
     case("and names the missing section", "missing supported section(s): Section2" in out, True)
-    rc, out = run(tree(plan_of(**{"1": ["V1-01"], "2": [], "9": []})))
+    rc, out = run(tree(plan_of(**only(**{"1": ["V1-01"], "9": []}))))
     case("an unsupported section exits 1", rc, 1)
     case("and names the unsupported section", "unsupported section(s): Section9" in out, True)
+
+    print("\nthe V5 ids are shared by three files, and each id ships in one")
+    rc, out = run(tree(plan_of(**only(**{"3": ["V5-01"], "4": ["V5-01"]}))))
+    case("an id listed in two sections exits 1", rc, 1)
+    case("and names the id and both sections",
+         "V5-01 (Section3, Section4)" in out and "more than one section" in out, True)
+    root = tree(plan_of(**only(**{"2": ["V5-02"], "3": ["V5-01"], "4": ["V5-12"]})))
+    rc, out = run(root)
+    case("one builder serving three sections runs", rc, 0)
+    case("and each section's file holds only the rows the plan lists under it",
+         [sorted(json.loads((root / f"vectors/section-{g}.json").read_text())["vectors"])
+          for g in ("2", "3", "4")],
+         [["V5-02"], ["V5-01"], ["V5-12"]])
 
     print("\na withdrawn or reserved plan row is neither emitted nor missing")
     # Group §1 is rendered LAST so the appended rows belong to it -- plan_of emits groups
     # in keyword order and a row line joins the group above it.
-    plan = plan_of(**{"2": [], "1": ["V1-01"]})
+    plan = plan_of(**{"2": [], "3": [], "4": [], "1": ["V1-01"]})
     plan += "| V1-90 | ~~a struck-through claim~~ | — | — | **WITHDRAWN.** |\n"
     plan += "| V1-91 | **no vector — deliberately.** a reserved slot | — | — | a vector |\n"
     root = tree(plan)
@@ -190,7 +213,7 @@ def main() -> int:
     # The rule is claim-cell-scoped and case-sensitive: a LIVE row whose failure column
     # mentions "the withdrawn rule" must still be built -- the false positive that scoping
     # exists to prevent. V1-92 is live, unbuilt, and must therefore FAIL the run as missing.
-    plan = plan_of(**{"2": [], "1": ["V1-01"]})
+    plan = plan_of(**{"2": [], "3": [], "4": [], "1": ["V1-01"]})
     plan += "| V1-92 | a live claim | g | e | the withdrawn rule does not apply |\n"
     rc, out = run(tree(plan))
     case("a live row mentioning 'withdrawn' in its failure column is NOT skipped",
@@ -203,7 +226,7 @@ def main() -> int:
     # That is not hypothetical: entries for two files from an earlier layout outlived both
     # files in the committed manifest, and `--check` passed, because it verifies files that
     # are present rather than names that are listed.
-    root = tree(plan_of(**{"1": ["V1-01"], "2": []}))
+    root = tree(plan_of(**only(**{"1": ["V1-01"]})))
     foreign = {"_what": "x", "tier1_source": [],
                "files": {"section-99.json": {"sha256": "f" * 64, "rows_in_plan": 1,
                                              "rows_present": 1}}}
@@ -216,13 +239,14 @@ def main() -> int:
     case("and the files are ordered by name", list(man["files"]), sorted(man["files"]))
 
     print("\nthe vendored NIST file is required, never substituted")
-    rc, out = run(tree(plan_of(**{"1": ["V1-01"], "2": []}), tier1=None))
+    rc, out = run(tree(plan_of(**only(**{"1": ["V1-01"]})), tier1=None))
     case("a missing tier-1 file exits 2", rc, 2)
     case("and says tier 1 is NIST's", "does not compute it" in out, True)
 
     print("\nevery KEM value traces to the vendored file")
-    root = tree(plan_of(**{"1": [], "2": ["V5-05", "V5-10", "V5-12", "V5-12a", "V5-13",
-                                         "V5-14", "V5-15", "V5-16"]}))
+    root = tree(plan_of(**only(**{"2": ["V5-05"],
+                                  "4": ["V5-10", "V5-12", "V5-12a", "V5-13", "V5-14", "V5-15",
+                                        "V5-16"]})))
     run(root)
     acvp = json.loads((root / "vectors/tier1/ml-kem-1024-acvp.json").read_text())
     known = {x["ek"] for x in acvp["keygen"]}
@@ -231,7 +255,8 @@ def main() -> int:
     # FIPS 203's expanded dk carries ek at [1536:3104]; V5-14 and V5-15 take it from there.
     known |= {x["dk"][2 * 1536:2 * 3104] for x in acvp["decapsulation"]}
     known |= {x["ek"] for x in acvp["encapsulation_key_check"]}
-    body = json.loads((root / "vectors/section-2.json").read_text())["vectors"]
+    body = {**json.loads((root / "vectors/section-2.json").read_text())["vectors"],
+            **json.loads((root / "vectors/section-4.json").read_text())["vectors"]}
     # V5-15 must reach the tag check rather than skip on a malformed wire shape.
     v15 = body["V5-15"]
     ann15 = v15["given"]["opening"]
@@ -271,7 +296,7 @@ def main() -> int:
          [f for f in found if not any(at in known for at in f)], [])
 
     print("\n--check rejects edited, missing-row and absent-file states")
-    root = tree(plan_of(**{"1": ["V1-01"], "2": []}))
+    root = tree(plan_of(**only(**{"1": ["V1-01"]})))
     run(root)
     rc, out = run(root, "--check")
     case("--check on a freshly generated tree passes", rc, 0)
@@ -303,7 +328,7 @@ def main() -> int:
     case("an absent file exits 1", rc, 1)
     case("and says absent, not differs", "section-1.json: absent" in out, True)
 
-    root = tree(plan_of(**{"1": ["V1-01"], "2": []}))
+    root = tree(plan_of(**only(**{"1": ["V1-01"]})))
     run(root)
     f = root / "vectors/section-1.json"
     body = json.loads(f.read_text())
@@ -332,9 +357,9 @@ def main() -> int:
 
     print("\nusage")
     case("an unknown flag exits 2",
-         run(tree(plan_of(**{"1": [], "2": []})), "--bogus")[0], 2)
+         run(tree(plan_of(**EMPTY)), "--bogus")[0], 2)
     case("the withdrawn --wave flag is now just an unknown flag",
-         run(tree(plan_of(**{"1": [], "2": []})), "--wave", "1")[0], 2)
+         run(tree(plan_of(**EMPTY)), "--wave", "1")[0], 2)
     with tempfile.TemporaryDirectory() as t:
         case("a tree with no plan exits 2",
              subprocess.run([sys.executable, str(TOOL), t],

@@ -19,13 +19,21 @@ use zeroize::Zeroizing;
 
 const SECTION_1: &str = include_str!("../../../vectors/section-1.json");
 const SECTION_2: &str = include_str!("../../../vectors/section-2.json");
+const SECTION_3: &str = include_str!("../../../vectors/section-3.json");
+const SECTION_4: &str = include_str!("../../../vectors/section-4.json");
 const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-1024-acvp.json");
 
-// V1-06 is withdrawn: §1 does not retry with a counter.
+// ERC-WWWW §1. V1-06 is withdrawn: §1 does not retry with a counter.
 const SECTION_1_CASES: &[&str] = &["V1-01", "V1-02", "V1-03", "V1-04", "V1-05", "V1-07"];
+// ERC-WWWW's memos and discovery entry.
 const SECTION_2_CASES: &[&str] = &[
-    "V5-01", "V5-02", "V5-03", "V5-04", "V5-05", "V5-06", "V5-07", "V5-08", "V5-09", "V5-10",
-    "V5-11", "V5-12", "V5-12a", "V5-12b", "V5-12c", "V5-13", "V5-14", "V5-15", "V5-16",
+    "V5-02", "V5-03", "V5-04", "V5-05", "V5-06", "V5-08", "V5-09",
+];
+// ERC-PPPP's stream secret and window.
+const SECTION_3_CASES: &[&str] = &["V5-01", "V5-07"];
+// ERC-KKKK's schemeId 3 key source.
+const SECTION_4_CASES: &[&str] = &[
+    "V5-10", "V5-11", "V5-12", "V5-12a", "V5-12b", "V5-12c", "V5-13", "V5-14", "V5-15", "V5-16",
 ];
 
 fn parse(raw: &str) -> Value {
@@ -40,6 +48,16 @@ fn section_1() -> &'static Value {
 fn section_2() -> &'static Value {
     static DOC: OnceLock<Value> = OnceLock::new();
     DOC.get_or_init(|| parse(SECTION_2))
+}
+
+fn section_3() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(|| parse(SECTION_3))
+}
+
+fn section_4() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(|| parse(SECTION_4))
 }
 
 fn acvp() -> &'static Value {
@@ -143,7 +161,7 @@ fn resized(bytes: &[u8], len: usize) -> Vec<u8> {
 }
 
 fn v5_10() -> &'static Value {
-    obj(row(section_2(), "V5-10"), "expect")
+    obj(row(section_4(), "V5-10"), "expect")
 }
 
 fn v5_10_point(key: &str) -> CompressedPoint {
@@ -151,7 +169,7 @@ fn v5_10_point(key: &str) -> CompressedPoint {
 }
 
 fn v5_12_parts() -> &'static Value {
-    obj(obj(row(section_2(), "V5-12"), "given"), "parts")
+    obj(obj(row(section_4(), "V5-12"), "given"), "parts")
 }
 
 fn channel_key_of(parts: &Value) -> Zeroizing<Bytes32> {
@@ -258,9 +276,17 @@ fn vector_ids_match_inventory() {
         vector_ids(section_2()),
         SECTION_2_CASES.iter().copied().collect()
     );
+    assert_eq!(
+        vector_ids(section_3()),
+        SECTION_3_CASES.iter().copied().collect()
+    );
+    assert_eq!(
+        vector_ids(section_4()),
+        SECTION_4_CASES.iter().copied().collect()
+    );
 }
 
-// --- §1 ------------------------------------------------------------------
+// --- ERC-WWWW §1 -------------------------------------------------------------
 
 #[test]
 fn v1_01_offset_of_ss() {
@@ -314,17 +340,17 @@ fn v1_07_view_tag_byte() {
     }
 }
 
-// --- §2: the channel, from a key --------------------------------------------
+// --- ERC-PPPP and ERC-WWWW §2 to §7: the channel and its memos, from a key ------
 
 #[test]
 fn v5_01_payment_secrets() {
-    let v = row(section_2(), "V5-01");
+    let v = row(section_3(), "V5-01");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     let k = b32(given, "k_pairwise");
     assert_eq!(
         encode(&k),
-        s(obj(row(section_2(), "V5-12"), "expect"), "k_pairwise")
+        s(obj(row(section_4(), "V5-12"), "expect"), "k_pairwise")
     );
     for c in str_array(given, "counters") {
         let ss = payment_secret(&k, c.parse::<u128>().expect("decimal"));
@@ -385,7 +411,7 @@ fn v5_03_v5_04_stealth_key_pair_and_address() {
     assert_eq!(
         encode(&ss_1),
         s(
-            obj(obj(row(section_2(), "V5-01"), "expect"), "ss_by_counter"),
+            obj(obj(row(section_3(), "V5-01"), "expect"), "ss_by_counter"),
             "1"
         )
     );
@@ -477,7 +503,7 @@ fn v5_06_view_tag_at_index_0() {
 
 #[test]
 fn v5_07_the_window() {
-    let v = row(section_2(), "V5-07");
+    let v = row(section_3(), "V5-07");
     let given = obj(v, "given");
     assert_eq!(u64_field(given, "SCAN_LOOKAHEAD"), SCAN_LOOKAHEAD as u64);
     let (mut book, _k) = v5_12_book();
@@ -536,11 +562,11 @@ fn v5_09_the_registry_entry() {
     }
 }
 
-// --- §3: the schemeId 3 profile ----------------------------------------------
+// --- ERC-KKKK: the schemeId 3 key source -------------------------------------
 
 #[test]
 fn v5_10_recipient_keys_match_nist_ek() {
-    let seed = hx(obj(row(section_2(), "V5-10"), "given"), "keygen_seed");
+    let seed = hx(obj(row(section_4(), "V5-10"), "given"), "keygen_seed");
     let (meta, master, tracking) = scheme3::keygen(&seed).unwrap();
     let expect = v5_10();
     assert_eq!(encode(&meta.to_bytes()), s(expect, "meta_address"));
@@ -566,14 +592,14 @@ fn v5_10_recipient_keys_match_nist_ek() {
 
 #[test]
 fn v5_11_v5_12_the_channel_key() {
-    let v11 = row(section_2(), "V5-11");
+    let v11 = row(section_4(), "V5-11");
     let given = obj(v11, "given");
     assert_eq!(s(given, "domain_separator").as_bytes(), scheme3::DS_CHANNEL);
     let direct: Bytes32 =
         Sha3_256::digest([scheme3::DS_CHANNEL, &hx(given, "ikm")].concat()).into();
     assert_eq!(encode(&direct), s(obj(v11, "expect"), "k_pairwise"));
 
-    let v12 = row(section_2(), "V5-12");
+    let v12 = row(section_4(), "V5-12");
     let k = channel_key_of(v5_12_parts());
     assert_eq!(encode(&*k), s(obj(v12, "expect"), "k_pairwise"));
     assert_eq!(*k, direct);
@@ -617,14 +643,14 @@ fn v5_12a_12b_12c_every_public_input_is_bound() {
         hx(parts, "viewing_pk_ec"),
     );
 
-    let a = obj(row(section_2(), "V5-12a"), "given");
-    let ea = obj(row(section_2(), "V5-12a"), "expect");
+    let a = obj(row(section_4(), "V5-12a"), "given");
+    let ea = obj(row(section_4(), "V5-12a"), "expect");
     assert_eq!(encode(&*k(&epk, &hx(a, "ct_a"), &vpk)), s(ea, "k_a"));
     assert_eq!(encode(&*k(&epk, &hx(a, "ct_b"), &vpk)), s(ea, "k_b"));
     assert_ne!(s(ea, "k_a"), s(ea, "k_b"));
 
-    let b = obj(row(section_2(), "V5-12b"), "given");
-    let eb = obj(row(section_2(), "V5-12b"), "expect");
+    let b = obj(row(section_4(), "V5-12b"), "given");
+    let eb = obj(row(section_4(), "V5-12b"), "expect");
     assert_eq!(
         pqsa_ec::public_point(&b32(b, "viewing_ec_b")),
         Ok(point(&hx(b, "viewing_pk_ec_b")))
@@ -635,8 +661,8 @@ fn v5_12a_12b_12c_every_public_input_is_bound() {
     );
     assert_ne!(s(eb, "k_a"), s(eb, "k_b"));
 
-    let c = obj(row(section_2(), "V5-12c"), "given");
-    let ec = obj(row(section_2(), "V5-12c"), "expect");
+    let c = obj(row(section_4(), "V5-12c"), "given");
+    let ec = obj(row(section_4(), "V5-12c"), "expect");
     let flipped = hx(c, "epk_parity_flipped");
     assert_eq!(flipped[1..], epk[1..]);
     assert_eq!(encode(&*k(&flipped, &ct, &vpk)), s(ec, "k_b"));
@@ -645,7 +671,7 @@ fn v5_12a_12b_12c_every_public_input_is_bound() {
 
 #[test]
 fn v5_13_the_opening_is_erc8441s_announcement() {
-    let v = row(section_2(), "V5-13");
+    let v = row(section_4(), "V5-13");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     assert_eq!(
@@ -683,7 +709,7 @@ fn v5_13_the_opening_is_erc8441s_announcement() {
 
 #[test]
 fn v5_14_the_address_decides_an_opening() {
-    let v = row(section_2(), "V5-14");
+    let v = row(section_4(), "V5-14");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     let nist = acvp_case("decapsulation", u64_field(given, "acvp_decapsulation_tcId"));
@@ -713,7 +739,7 @@ fn v5_14_the_address_decides_an_opening() {
 
 #[test]
 fn v5_15_a_tag_mismatch_opens_nothing() {
-    let v = row(section_2(), "V5-15");
+    let v = row(section_4(), "V5-15");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     let nist = acvp_case("decapsulation", u64_field(given, "acvp_decapsulation_tcId"));
@@ -741,10 +767,10 @@ fn v5_15_a_tag_mismatch_opens_nothing() {
 
 #[test]
 fn v5_16_a_replayed_opening_and_re_delivery() {
-    let v = row(section_2(), "V5-16");
+    let v = row(section_4(), "V5-16");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
-    let v14 = row(section_2(), "V5-14");
+    let v14 = row(section_4(), "V5-14");
     let nist = acvp_case(
         "decapsulation",
         u64_field(obj(v14, "given"), "acvp_decapsulation_tcId"),

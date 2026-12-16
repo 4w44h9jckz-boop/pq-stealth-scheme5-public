@@ -1,10 +1,11 @@
 //! schemeId 5: the stealth address protocol (SAP) usage profile of the pairwise core
-//! (`spec/ARCHITECTURE.md`, Section 4.1).
+//! (`spec/ARCHITECTURE.md`, Section 4.1), specified by `spec/ERC-WWWW-schemeid5.md`. A bare
+//! section number in this module is that document's; the core's are cited as ERC-PPPP's.
 //!
 //! Each counter's secret on SAP's stream is an ERC-5564 stealth payment: §1 gives its offset,
-//! view tag and address, §2.7 its spend key, and §4 its one-byte memo. The match test is the
-//! view tag, then the address, and the address decides (§2.5). This module also holds the
-//! schemeId 5 registry entry (§2.3), which lists the key sources a recipient accepts memos on.
+//! view tag and address, §6 its spend key, and §7 its one-byte memo. The match test is the
+//! view tag, then the address, and the address decides (§5). This module also holds the
+//! schemeId 5 registry entry (§3), which lists the key sources a recipient accepts memos on.
 //!
 //! The counters, the window and their persistence are the core's ([`crate::pairwise`]).
 //! [`SenderChannel`] and [`ScannerChannel`] put them together with the channel key, the
@@ -35,7 +36,7 @@ pub const NAME: &str = "schemeId 5 (pairwise channel)";
 pub(crate) const DS_OFFSET: &[u8] = b"pq-stealth/offset/v1";
 /// View-tag domain separator. §1.
 const DS_VIEWTAG: &[u8] = b"pq-stealth/view-tag/v1";
-/// The payment-secret domain separator (§2.2): the label of SAP's initiator-to-responder
+/// The payment-secret domain separator (§2): the label of SAP's initiator-to-responder
 /// stream in [`stream_secret`].
 pub const DS_PAYMENT: &[u8] = b"pq-stealth/pairwise-payment/v1";
 
@@ -56,7 +57,7 @@ pub fn spend_key_bytes(k: &SpendKey) -> &[u8] {
 }
 
 /// The recipient's spending secret: the `spending_sk` of the key source whose `spending_pk`
-/// the channel's addresses are derived from (§2.1). Never delegated.
+/// the channel's addresses are derived from (§2). Never delegated.
 #[derive(Clone)]
 pub struct Master {
     /// Scalar every one-time key is offset from.
@@ -64,7 +65,7 @@ pub struct Master {
 }
 
 // ------------------------------------------------------------------------------------------
-// §1: offset and view tag. §2.2: payment secret.
+// §1: offset and view tag. §2: payment secret.
 // ------------------------------------------------------------------------------------------
 
 /// `SHA256(DS_viewtag ‖ ss)[0]`. Does not compute the offset. §1.
@@ -96,7 +97,7 @@ pub fn offset_of(ss: &Bytes32) -> Result<Zeroizing<Bytes32>, Error> {
     Ok(base)
 }
 
-/// `ss_i = SHA256("pq-stealth/pairwise-payment/v1" ‖ k_pairwise ‖ u128be(i))`. §2.2.
+/// `ss_i = SHA256("pq-stealth/pairwise-payment/v1" ‖ k_pairwise ‖ u128be(i))`. §2.
 ///
 /// The core's [`stream_secret`] under [`DS_PAYMENT`]. Memos use counters 1 and up. The counter
 /// is derived on both sides and never published.
@@ -116,7 +117,7 @@ pub(crate) fn stealth_address_of(
     Ok(pqsa_ec::address_of(&stealth))
 }
 
-/// The view tag and address of the payment at `counter`. §2.2.
+/// The view tag and address of the payment at `counter`. §2.
 ///
 /// # Errors
 ///
@@ -131,11 +132,11 @@ pub fn payment_at(
 }
 
 // ------------------------------------------------------------------------------------------
-// Discovery, §2.3
+// Discovery, §3
 // ------------------------------------------------------------------------------------------
 
 /// The base schemes a recipient's schemeId 5 registry entry lists, if the entry is well formed:
-/// one byte per `schemeId`, at least one, strictly increasing, none of them 0 or 5. §2.3.
+/// one byte per `schemeId`, at least one, strictly increasing, none of them 0 or 5. §3.
 ///
 /// [`None`] for an empty entry (unregistered) and for every malformed one. A sender treats
 /// both the same way: no memos.
@@ -148,13 +149,13 @@ pub fn base_schemes(entry: &[u8]) -> Option<&[u8]> {
 }
 
 /// Whether a sender may send memos on a channel opened under `base`, given the recipient's
-/// schemeId 5 registry entry. §2.3.
+/// schemeId 5 registry entry. §3.
 #[must_use]
 pub fn accepts_memos(entry: &[u8], base: u64) -> bool {
     base_schemes(entry).is_some_and(|list| list.iter().any(|&b| u64::from(b) == base))
 }
 
-/// The registry entry for ERC-6538 `registerKeys(5, entry)`, listing `bases`. §2.3.
+/// The registry entry for ERC-6538 `registerKeys(5, entry)`, listing `bases`. §3.
 ///
 /// # Errors
 ///
@@ -170,13 +171,13 @@ pub fn registry_entry(bases: &[u64]) -> Result<Vec<u8>, Error> {
 }
 
 // ------------------------------------------------------------------------------------------
-// Wire format, §4
+// Wire format, §7
 // ------------------------------------------------------------------------------------------
 
-/// A payment on a channel: the view tag and the address, nothing else. §2.4.
+/// A payment on a channel: the view tag and the address, nothing else. §4.
 ///
 /// No field carries the counter: both sides derive it, and a scanner finds it by trying the
-/// counters of its window (§2.5).
+/// counters of its window (ERC-PPPP §6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Memo {
     /// `metadata[0]`: the view tag of this payment.
@@ -188,13 +189,13 @@ pub struct Memo {
 impl Memo {
     /// `(stealthAddress, ephemeralPubKey, metadata)` for `announce(5, …)`: an empty
     /// `ephemeralPubKey` and the view tag alone. ERC-5564's token metadata, if any, is the
-    /// caller's to append. §4.
+    /// caller's to append. §7.
     #[must_use]
     pub fn to_bytes(&self) -> ([u8; 20], Vec<u8>, Vec<u8>) {
         (self.stealth_address, Vec::new(), self.view_tag.to_vec())
     }
 
-    /// Parse ERC-5564 event fields. [`None`] for every shape §2.8 makes a skip: `metadata`
+    /// Parse ERC-5564 event fields. [`None`] for every shape §8 makes a skip: `metadata`
     /// empty, or `ephemeralPubKey` not empty. Bytes after `metadata[0]` are ignored.
     #[must_use]
     pub fn from_bytes(
@@ -212,7 +213,7 @@ impl Memo {
     }
 
     /// [`Self::from_bytes`], after checking the event's `schemeId`. Any other `schemeId` is
-    /// [`None`]: it is not processed under this scheme's rules (§2.8).
+    /// [`None`]: it is not processed under this scheme's rules (§8).
     #[must_use]
     pub fn from_event(
         scheme_id: u64,
@@ -228,24 +229,24 @@ impl Memo {
 }
 
 // ------------------------------------------------------------------------------------------
-// Sender, §2.4
+// Sender, §4
 // ------------------------------------------------------------------------------------------
 
-/// A channel as the SENDER holds it. Cannot be scanned with. §2.6.
+/// A channel as the SENDER holds it. Cannot be scanned with. ERC-PPPP §7.
 #[derive(Clone)]
 pub struct SenderChannel {
     pub(crate) k_pairwise: Zeroizing<Bytes32>,
     spending: CompressedPoint,
-    /// The core's counter on SAP's stream. Persist it before announcing (§2.4).
+    /// The core's counter on SAP's stream. Persist it before announcing (ERC-PPPP §5).
     counter: Counter,
 }
 
 impl SenderChannel {
-    /// The sender's side of a channel a key source has just opened (§2.1): the channel key, the
+    /// The sender's side of a channel a key source has just opened (ERC-PPPP §3): the channel key, the
     /// recipient's spending point, and next counter [`crate::pairwise::FIRST_COUNTER`].
     ///
     /// A key source calls this once per opening. Calling it again for the same key restarts
-    /// the counter and repeats every address on the channel (§2.4); restore a channel with
+    /// the counter and repeats every address on the channel (§4); restore a channel with
     /// [`Self::from_bytes`] instead.
     #[must_use]
     pub fn new(k_pairwise: Zeroizing<Bytes32>, spending: CompressedPoint) -> Self {
@@ -256,9 +257,9 @@ impl SenderChannel {
         }
     }
 
-    /// Derive the next memo and consume its counter. §2.4.
+    /// Derive the next memo and consume its counter. §4.
     ///
-    /// A counter whose offset fails §1's range check is skipped, as §2.4 requires, and the
+    /// A counter whose offset fails §1's range check is skipped, as §4 requires, and the
     /// next one is used.
     ///
     /// # Errors
@@ -301,12 +302,12 @@ impl SenderChannel {
         )
     }
 
-    /// Restore from [`Self::to_bytes`]. A scanner record fails at its first byte (§2.6).
+    /// Restore from [`Self::to_bytes`]. A scanner record fails at its first byte (ERC-PPPP §7).
     ///
     /// # Errors
     ///
     /// [`Error::Malformed`] on a wrong role or length, an invalid point, or `next = 0`: counter
-    /// 0 is never a memo (§2.2).
+    /// 0 is never a memo (§2).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() != SENDER_RECORD_BYTES || bytes[0] != ROLE_SENDER {
             return Err(Error::Malformed);
@@ -323,13 +324,13 @@ impl SenderChannel {
 }
 
 // ------------------------------------------------------------------------------------------
-// Scanner, §2.5 and §2.6
+// Scanner, §5, and ERC-PPPP §6 and §7
 // ------------------------------------------------------------------------------------------
 
 /// A matched payment: which channel, which counter, what address, under what secret.
 #[derive(Clone)]
 pub struct Match {
-    /// The derived stealth address, equal to the announced one: the comparison decides (§2.5).
+    /// The derived stealth address, equal to the announced one: the comparison decides (§5).
     pub stealth_address: [u8; 20],
     /// The payment secret, for the one-time key: `ss_i` for a memo, and the base scheme's
     /// payment secret for the payment that opened the channel.
@@ -341,7 +342,7 @@ pub struct Match {
     pub channel_key: Zeroizing<Bytes32>,
 }
 
-/// A channel as the SCANNER holds it. Cannot be paid from. §2.5, §2.6.
+/// A channel as the SCANNER holds it. Cannot be paid from. §5, ERC-PPPP §7.
 ///
 /// The core's [`Window`] says which counters to try; this profile tries them by view tag, then
 /// by address.
@@ -435,7 +436,7 @@ impl ScannerChannel {
         )
     }
 
-    /// Restore from [`Self::to_bytes`]. A sender record fails at its first byte (§2.6).
+    /// Restore from [`Self::to_bytes`]. A sender record fails at its first byte (ERC-PPPP §7).
     ///
     /// # Errors
     ///
@@ -454,7 +455,7 @@ impl ScannerChannel {
     }
 }
 
-/// A scanner's open channels, keyed by channel key. §2.5, §2.6.
+/// A scanner's open channels, keyed by channel key. §5, ERC-PPPP §7.
 ///
 /// Holds a channel only once a key source has opened it ([`Self::open`]), never holds a channel
 /// key twice, and matches memos against every channel it holds.
@@ -474,8 +475,8 @@ impl Default for ScannerChannels {
 }
 
 impl ScannerChannels {
-    /// An empty book whose channels use `lookahead` instead of [`SCAN_LOOKAHEAD`]. §2.5 lets a
-    /// scanner use a larger window, and §2.6's recovery uses one.
+    /// An empty book whose channels use `lookahead` instead of [`SCAN_LOOKAHEAD`]. ERC-PPPP §6
+    /// lets a scanner use a larger window, and ERC-PPPP §7's recovery uses one.
     ///
     /// # Errors
     ///
@@ -491,12 +492,12 @@ impl ScannerChannels {
         })
     }
 
-    /// Open a channel a key source has established (§2.1, §2.6): `h = 0`, nothing matched but
+    /// Open a channel a key source has established (ERC-PPPP §3 and §7): `h = 0`, nothing matched but
     /// counter 0, which belongs to the opening. `false`, and nothing changed, if the key is
     /// already held: a replayed opening does not reset the channel.
     ///
     /// A key source calls this only for an opening its scanner matched, never on
-    /// decapsulation alone (§2.1). [`crate::scheme3::admit`] is the schemeId 3 profile's.
+    /// decapsulation alone (ERC-PPPP §3). [`crate::scheme3::admit`] is the schemeId 3 profile's.
     pub fn open(&mut self, k_pairwise: &Bytes32, spending: CompressedPoint) -> bool {
         if self.channels.contains_key(k_pairwise) {
             return false;
@@ -560,14 +561,14 @@ impl ScannerChannels {
 }
 
 // ------------------------------------------------------------------------------------------
-// Recipient, §2.7
+// Recipient, §6
 // ------------------------------------------------------------------------------------------
 
-/// `stealth_sk = (spending_sk + H(ss)) mod n`, checked against the match's address. §2.7.
+/// `stealth_sk = (spending_sk + H(ss)) mod n`, checked against the match's address. §6.
 ///
 /// For a memo `ss` is `ss_i`. For the payment that opened a channel it is the base scheme's
 /// payment secret, and the formula is the base scheme's: the schemeId 3 profile's is this one
-/// (§3).
+/// (ERC-KKKK).
 ///
 /// A one-time key and its `ss` together give the master spending key; do not disclose both.
 ///

@@ -1,20 +1,25 @@
 # Architecture: a pairwise channel core, with key-source and usage profiles
 
 This note is not normative.
-It describes how the draft is meant to split into modules.
-[`ERC-WWWW-schemeid5.md`](./ERC-WWWW-schemeid5.md) is still the specification, and nothing here changes what it requires.
-A section number such as §2.1 refers to that document.
+It describes how the draft splits into modules.
+The specification is three documents, and nothing here changes what they require:
+
+- [ERC-PPPP](./ERC-PPPP-pairwise-channels.md), pairwise channels: the core, C;
+- [ERC-WWWW](./ERC-WWWW-schemeid5.md), stealth payments on pairwise channels: the SAP usage profile, `schemeId` 5;
+- [ERC-KKKK](./ERC-KKKK-erc8441-channel-keys.md), pairwise channel keys from ERC-8441 payments: a key-source profile, B.
+
+A section number such as ERC-PPPP §7 refers to that document, and "Section 3.2" to this note.
 Where this note proposes something the specification does not say, it marks it **proposed**.
 
 ## 1. Why split
 
-The current draft puts five concerns under `schemeId` 5:
+The first draft put five concerns under `schemeId` 5, in one document:
 
-- **Where the channel key comes from.** An ERC-8441 opening (§3).
-- **The channel's state.** The counter, the window, and persistence (§2.2, §2.4 to §2.6).
-- **What each counter's secret is for.** An ERC-5564 stealth payment (§1, §2.7, §4).
-- **How messages reach the recipient.** ERC-5564 event logs (§4, and the Rationale's "Ciphertext transport, re-delivery and key rotation").
-- **Discovery.** The ERC-6538 entry (§2.3).
+- **Where the channel key comes from.** An ERC-8441 opening, now ERC-KKKK.
+- **The channel's state.** The counter, the window, and persistence, now ERC-PPPP §4 to §7.
+- **What each counter's secret is for.** An ERC-5564 stealth payment, now ERC-WWWW §1, §2, §6 and §7.
+- **How messages reach the recipient.** ERC-5564 event logs (ERC-WWWW §7, and ERC-KKKK's Rationale, "Ciphertext transport, re-delivery and key rotation").
+- **Discovery.** The ERC-6538 entry, now ERC-WWWW §3.
 
 They change for different reasons:
 
@@ -48,14 +53,14 @@ That is the aim of this split.
                         carries a key source's messages and a usage profile's messages
 ```
 
-| module | owns | in the draft today |
+| module | owns | in the specification |
 |---|---|---|
-| A, registry, retrieval and rotation | the recipient's keys; where they are published; how a sender fetches and checks them; rotation; delegation | ERC-8441's ERC-6538 entry under `schemeId` 3; the Rationale's "Viewing-key rotation and delegation" |
-| B, key-source profiles (the PKE handshake) | `k`, the two roles, recovery of `k` | §2.1 (the requirements), §3 (the `schemeId` 3 profile) |
-| C, core (the symmetric pairwise state) | streams, counters, windows, state, backup | §2.2, §2.4 to §2.6 |
-| usage profiles | what a stream secret is for, the match test, the wire format, what a reused counter costs | SAP only: §1, §2.7, §4 |
-| D, delivery | carrying messages for B and for the usage profiles | ERC-5564 logs; §2.1 item 6; §2.6, "Re-delivery" |
-| E, suite registry | which key sources and usage profiles a recipient accepts | §2.3: the `schemeId` 5 entry lists key sources; SAP is implied |
+| A, registry, retrieval and rotation | the recipient's keys; where they are published; how a sender fetches and checks them; rotation; delegation | ERC-8441's ERC-6538 entry under `schemeId` 3; ERC-KKKK's Rationale, "Viewing-key rotation and delegation" |
+| B, key-source profiles (the PKE handshake) | `k`, the two roles, recovery of `k` | ERC-PPPP §3 (the requirements); ERC-KKKK (the `schemeId` 3 profile) |
+| C, core (the symmetric pairwise state) | streams, counters, windows, state, backup | ERC-PPPP §2 and §4 to §7 |
+| usage profiles | what a stream secret is for, the match test, the wire format, what a reused counter costs | ERC-PPPP §8 (the requirements); SAP only: ERC-WWWW |
+| D, delivery | carrying messages for B and for the usage profiles | ERC-5564 logs; ERC-PPPP §3 item 6, §7 ("Re-delivery") and §9 |
+| E, suite registry | which key sources and usage profiles a recipient accepts | ERC-WWWW §3: the `schemeId` 5 entry lists key sources; SAP is implied |
 
 A stealth address protocol (SAP) is one usage profile.
 `schemeId` 5 names that profile, not the core.
@@ -74,7 +79,7 @@ A key-source profile gives the core three things:
 - What each party learns about the other (Section 5).
 
 The core identifies a channel by `k`, as the code does today (`ScannerChannels::holds`).
-A key-source message that gives a `k` already held opens nothing (§2.6).
+A key-source message that gives a `k` already held opens nothing (ERC-PPPP §7).
 
 ### 3.2 Streams
 
@@ -85,9 +90,9 @@ Each stream has a label, and its secret at counter `i` is
 s(stream, i) = SHA256(label(stream) ‖ k ‖ u128be(i))        i ≥ 1
 ```
 
-This is §2.2's construction, unchanged.
-SAP's initiator-to-responder stream keeps the label `"pq-stealth/pairwise-payment/v1"`,
-so every Section 2 vector stays valid.
+This is ERC-PPPP §4's construction, and under SAP's label it is ERC-WWWW §2's payment secret.
+SAP's initiator-to-responder stream kept the label `"pq-stealth/pairwise-payment/v1"` through the split,
+so every vector stayed valid.
 Labels MUST be distinct across all streams of all usage profiles.
 `k` and the counter have fixed lengths, so distinct labels give distinct hash inputs without a length prefix.
 
@@ -97,14 +102,14 @@ Elsewhere it is unused, so every stream starts at 1 and follows the same window 
 
 | stream | label | status |
 |---|---|---|
-| SAP, initiator to responder | `pq-stealth/pairwise-payment/v1` | specified (§2.2) |
+| SAP, initiator to responder | `pq-stealth/pairwise-payment/v1` | specified (ERC-WWWW §2) |
 | SAP, responder to initiator | `pq-stealth/pairwise-payment-reply/v1` | proposed |
 | note, initiator to responder | `pq-stealth/pairwise-note/v1` | proposed |
 | note, responder to initiator | `pq-stealth/pairwise-note-reply/v1` | proposed |
 
 **Direction.** With a label per direction, a wallet's outgoing and incoming streams on one channel derive different secrets.
 So a wallet cannot match its own payments on that channel.
-§2.6 ("Roles") gets the same result today by requiring sender and scanner channels to be stored apart.
+ERC-PPPP §7 ("Roles") gets the same result by requiring the streams a wallet sends on and the streams it scans to be stored apart.
 The stored role is still needed: it says which of the two labels is outgoing.
 
 **Replies under an ERC-8441 opening.**
@@ -132,9 +137,9 @@ A shared counter would cause two problems:
 The cost is a window per live stream on the scanner, of `2 · SCAN_LOOKAHEAD` candidates.
 A channel that only uses SAP's forward stream costs what it costs today.
 
-The sender's rules carry over from §2.4 for each stream: use counters in increasing order, and persist the next counter before using it.
+The sender's rules are ERC-PPPP §5's, for each stream: use counters in increasing order, and persist the next counter before using it.
 What a reused counter costs is set by the usage profile (Section 4).
-The scanner's rules carry over from §2.5 for each stream: the window `(h − SCAN_LOOKAHEAD, h + SCAN_LOOKAHEAD]` and the set of matched counters.
+The scanner's rules are ERC-PPPP §6's, for each stream: the window `(h − SCAN_LOOKAHEAD, h + SCAN_LOOKAHEAD]` and the set of matched counters.
 The window logic does not depend on what is being matched.
 The usage profile supplies the test.
 
@@ -143,16 +148,16 @@ The usage profile supplies the test.
 | state | held by | recoverable from | if it is lost |
 |---|---|---|---|
 | `k` | responder | the key-source message and the responder's keys (Section 5, item 5) | SAP: memo payments cannot be spent until `k` is recovered. Note: messages cannot be read |
-| `k` | initiator | its own records only. Under ERC-8441 the payer cannot recompute `ss_ec` and `ss_pq` from public data | the initiator opens a new channel (§2.4) |
+| `k` | initiator | its own records only. Under ERC-8441 the payer cannot recompute `ss_ec` and `ss_pq` from public data | the initiator opens a new channel (ERC-PPPP §5) |
 | next counter, per stream | sender | its own records. Rescanning its own on-chain stream is open (below) | SAP: a reused counter is fatal; a guess that is too high is missed by the scanner |
-| `h` and the matched set, per stream | scanner | a rescan of the stream with the window (§2.6, "Recovery") | nothing, once rescanned |
+| `h` and the matched set, per stream | scanner | a rescan of the stream with the window (ERC-PPPP §7, "Recovery") | nothing, once rescanned |
 | role | both | must be stored with the channel | a wallet matches its own payments |
 
 **Sender counter recovery.**
 A sender can derive the addresses of its own stream and look for them on chain, as a scanner would.
 The danger is a payment that was signed but not yet included.
 A sender that recovers its counter from the chain while such a payment is in flight reuses that payment's counter.
-This is why §2.4 tells a sender that may have lost state to open a new channel instead.
+This is why ERC-PPPP §5 tells a sender that may have lost state to open a new channel instead.
 A recovery rule would have to continue far enough above the highest counter found to clear every payment still in flight,
 and stay within the scanner's window.
 This is **open**.
@@ -181,17 +186,17 @@ The consequence is that a leaked `k` exposes every stream on the channel:
 - the contents of its notes.
 
 A deployment that wants these kept apart can open one channel per usage profile, which needs no change to the core.
-The split specification's Security Considerations should state this.
+ERC-PPPP's Security Considerations state this ("One key, several streams").
 
 **Delegation granularity** (**open**).
 Handing `k` to a watcher hands over every stream on the channel.
 Delegating one stream on its own would need a key per stream, for example `k_stream = SHA256(label ‖ k)`.
-That changes SAP's derivation, and with it the Section 2 vectors.
+That changes SAP's derivation, and with it the V5-01 to V5-08 vectors.
 A narrower delegation that needs no change is a precomputed list of one stream's addresses for a range of counters.
 
 ## 4. Usage profiles
 
-A usage profile states:
+A usage profile states what ERC-PPPP §8 lists:
 
 1. Its labels, one per direction it supports.
 2. What a stream secret `s` is used for.
@@ -201,22 +206,23 @@ A usage profile states:
 5. What a lost `k` costs.
    This fixes the recoverability the profile needs from a key source (Section 8).
 6. Its wire format, and the delivery mechanisms (Section 6) it allows.
-7. What it needs from the registry (Section 7).
+7. What it needs beyond `k`, for example from the registry (Section 7).
+8. How a scanner recognises a message delivered twice.
 
 ### 4.1 SAP: `schemeId` 5
 
 - **Labels.** The forward label `"pq-stealth/pairwise-payment/v1"` is specified.
   The reply label is proposed (Section 3.2).
-- **Use of `s`.** An ERC-5564 stealth payment: the offset `H(s)`, the view tag and the address (§1).
-  The spend key is `stealth_sk = spending_sk + H(s)` (§2.7).
+- **Use of `s`.** An ERC-5564 stealth payment: the offset `H(s)`, the view tag and the address (ERC-WWWW §1 and §2).
+  The spend key is `stealth_sk = spending_sk + H(s)` (ERC-WWWW §6).
 - **Match.** The view tag, then the address.
-  The address decides (§2.5).
+  The address decides (ERC-WWWW §5).
 - **Reused counter.** Fatal.
-  The address repeats, so the two payments are linked on chain and sit on one key (§2.4).
+  The address repeats, so the two payments are linked on chain and sit on one key (ERC-WWWW §4).
 - **Lost `k`.** Memo payments cannot be spent, because `stealth_sk` needs `H(s_i)`.
   So SAP may only be used with key sources whose `k` the recipient can recover from its own backup (Section 5, item 5),
   or with a backup of `k` (Section 3.4).
-- **Wire.** `announce(5, address, empty, view_tag ‖ optional token metadata)` (§4), delivered as an ERC-5564 log.
+- **Wire.** `announce(5, address, empty, view_tag ‖ optional token metadata)` (ERC-WWWW §7), delivered as an ERC-5564 log.
 - **From the registry.** The recipient's `spending_pk` under the key source.
   The reply stream also needs the initiator's (Section 3.2).
 
@@ -250,17 +256,17 @@ This is for detection hints that point at something else.
 ## 5. B: key-source profiles
 
 A key-source profile states the following.
-Items 1 to 7 are §2.1's requirements, restated so they do not assume an ERC-5564 base payment.
-Item 8 is new.
+Items 1 to 7 are ERC-PPPP §3's requirements, which no longer assume an ERC-5564 base payment.
+Item 8 is new (**proposed**).
 
 1. **Output.** Both parties obtain the same 32-byte `k`, and the profile assigns the two roles.
 2. **Opening on authentication only.** A party opens a channel only from a key-source message it has authenticated under the key source's own rules.
-   For an ERC-5564 key source, authenticating means matching the announced stealth address (§2.1, item 2).
+   For an ERC-5564 key source, authenticating means matching the announced stealth address (ERC-PPPP §3, item 2).
 3. **Domain separation.** `k` and any secret the key source itself uses MUST NOT be derivable from one another.
 4. **Freshness, and opening once.** Independent messages give independent keys.
    The same message, delivered again, gives the same `k` and opens nothing new.
 5. **Recoverability.** The profile states from what the responder can recompute `k`.
-6. **Availability.** The data item 5 needs stays retrievable, or the profile specifies how it is recovered and authenticated (§2.1, item 6).
+6. **Availability.** The data item 5 needs stays retrievable, or the profile specifies how it is recovered and authenticated (ERC-PPPP §3, item 6).
 7. **Strength.** The profile states against which adversaries `k` stays secret.
    A channel is no stronger than its opening.
 8. **Authentication.** The profile states which party is authenticated to the other, and what each learns about the other.
@@ -268,7 +274,7 @@ Item 8 is new.
 
 | key source | `k` from | authenticates | the responder recovers `k` from | strength | status |
 |---|---|---|---|---|---|
-| ERC-8441 opening, `schemeId` 3 | `hybrid_combine("pq-stealth/pairwise/v1", …)` over the payment's six inputs | the responder only | its seed and the opening's announcement | hybrid: secp256k1 ECDH and ML-KEM-1024 | specified (§3) |
+| ERC-8441 opening, `schemeId` 3 | `hybrid_combine("pq-stealth/pairwise/v1", …)` over the payment's six inputs | the responder only | its seed and the opening's announcement | hybrid: secp256k1 ECDH and ML-KEM-1024 | specified (ERC-KKKK) |
 | ERC-5564 `schemeId` 1 | its ECDH shared secret, under a new separator | the responder only | its seed and the announcement | classical only: broken by a CRQC, and openings can be harvested now | possible |
 | messenger exporter, for example `MLS-Exporter` (RFC 9420) | the session's exporter, under a label | both, as the session does | the messenger's own backup, if it has one | the session's | proposed |
 | pq-envelope `INIT` | an HKDF expansion of its root, under a label | the responder; the initiator only through its optional `AUTH` message | its decapsulation key and the `INIT`, if the `INIT` is kept | X-Wing: ML-KEM-768 and X25519 | candidate |
@@ -287,22 +293,22 @@ The repository had no licence file at that commit.
 
 ## 6. D: delivery
 
-A delivery mechanism states:
+A delivery mechanism states what ERC-PPPP §9 lists, items 1 to 3, and this note adds items 4 and 5:
 
 1. **Retention.** How long it keeps the data, and who keeps it after that.
 2. **Anchor.** What on chain lets the recipient authenticate data delivered to it,
    for example an announcement's `stealthAddress`, or a blob's versioned hash.
 3. **Exposure.** What it shows observers: timing, size, the sender's account, and whether a message was delivered twice.
 4. **Cost.**
-5. **Spam rule.** The secparam note's filter, "accept a notification only if the note it opens is on the ledger", is §2.6's rule for openings delivered again.
+5. **Spam rule.** The secparam note's filter, "accept a notification only if the note it opens is on the ledger", is ERC-PPPP §7's rule for openings delivered again.
    They are accepted only if they match an announcement on chain.
 
 | delivery | carries | retention | anchor | status |
 |---|---|---|---|---|
 | ERC-5564 event log | ERC-8441 openings (a 1601-byte `ephemeralPubKey`); SAP memos | chain history, which EIP-4444 lets clients drop | the log itself | specified |
-| EIP-4844 blob | an opening's `ct` | about 18 days (4096 epochs) | the versioned hash, and the announcement's `stealthAddress` | requirement only (§2.1, item 6) |
+| EIP-4844 blob | an opening's `ct` | about 18 days (4096 epochs) | the versioned hash, and the announcement's `stealthAddress` | requirement only (ERC-PPPP §3, item 6) |
 | mailbox, run by the recipient or hosted | openings delivered again; notes | the operator's choice | an announcement on chain | not specified |
-| out of band | openings delivered again; notes | none | an announcement on chain | re-delivery specified (§2.6) |
+| out of band | openings delivered again; notes | none | an announcement on chain | re-delivery specified (ERC-PPPP §7) |
 
 A key source's message is where the cost is.
 A schemeId 3 opening costs 88170 gas,
@@ -312,7 +318,7 @@ So delivery matters mostly for key-source messages.
 Delivery and detection are coupled.
 Under `schemeId` 3 the view tag needs `ct`.
 If `ct` moves to a blob, the announcement log alone does not tell a recipient which openings are its own
-(Rationale, "A recipient offline past the window").
+(ERC-KKKK's Rationale, "A recipient offline past the window").
 So a blob-carried key source must also give the recipient a way to detect its openings without the blob,
 such as a notification from the sender or a fetch of every blob in the gap.
 
@@ -358,12 +364,12 @@ Names such as ENS names or `user@domain` are a way to look up the same descripto
 
 - A key source's keys rotate by a new registration.
   Channels already open are unaffected, since `k` depends only on the opening
-  (Rationale, "Viewing-key rotation and delegation").
-- A recipient keeps an old decapsulation key while openings made to it may still arrive, late or delivered again (§2.6).
+  (ERC-KKKK's Rationale, "Viewing-key rotation and delegation").
+- A recipient keeps an old decapsulation key while openings made to it may still arrive, late or delivered again (ERC-PPPP §7).
   A blob-carried key source makes that period longer.
 - Rotation does not revoke a delegated scanner.
   It keeps the keys of every channel opened while it held the tracking key
-  (Security Considerations, "Delegated scanning").
+  (ERC-KKKK's Security Considerations, "Delegated scanning").
 
 **Delegation granularity.**
 
@@ -374,8 +380,8 @@ Names such as ENS names or `user@domain` are a way to look up the same descripto
 ## 8. E: suite registry
 
 Today, `registerKeys(5, entry)` lists the key sources from which the recipient opens channels,
-and `schemeId` 5 implies the SAP usage (§2.3).
-The contract stays as §2.3 states it: a sender MUST NOT start a stream that the recipient does not accept.
+and `schemeId` 5 implies the SAP usage (ERC-WWWW §3).
+The contract stays as ERC-WWWW §3 states it: a sender MUST NOT start a stream that the recipient does not accept.
 
 - **Keep the `schemeId` 5 entry as SAP's list of key sources.**
   Its one-byte ids are ERC-5564 `schemeId`s.
@@ -396,16 +402,16 @@ The contract stays as §2.3 states it: a sender MUST NOT start a stream that the
 | Payment notifications kept on the ledger: a post-quantum ciphertext per payment | ERC-8441 alone: an opening per payment | the case the channel improves |
 | Notifications moved off the ledger (Step 1), for example through Signal or MLS | a key source over D, then the note profile (Section 4.2); or the messenger as the key source (Section 5) | proposed |
 | A mailbox for a recipient who is offline | D: mailbox | not specified |
-| Spam filter: accept a notification only if its note is on the ledger | D, item 5: an opening delivered again must match its announcement on chain (§2.6) | specified, for openings |
-| A data-availability layer with a fixed expiry | D: blob | requirement only (§2.1, item 6) |
+| Spam filter: accept a notification only if its note is on the ledger | D, item 5: an opening delivered again must match its announcement on chain (ERC-PPPP §7) | specified, for openings |
+| A data-availability layer with a fixed expiry | D: blob | requirement only (ERC-PPPP §3, item 6) |
 | Discovery with no registry: hand over the address and a contact | A: a meta-address passed out of band | allowed |
 | A registry mapping an address to a channel descriptor | A: the ERC-6538 entry; a commitment and URI (Section 7) | today's entry is specified; the commitment is proposed |
 | Self-certifying addresses `(H1(msk, skaddr), H3(desc))` | A: the commitment, held in the registry entry, not the address | partial |
 | PIR, a TEE, or downloading the registry | A: retrieval | not addressed |
 | Names such as `user@domain` | A: a way to look up the descriptor | not addressed |
-| Unclaimed notes: expiry and reclaim | no equivalent: an ERC-5564 payment sits at its address, and the payer cannot take it back. The sender keeps an opening's data to deliver it again (§2.6) | different by design |
+| Unclaimed notes: expiry and reclaim | no equivalent: an ERC-5564 payment sits at its address, and the payer cannot take it back. The sender keeps an opening's data to deliver it again (ERC-PPPP §7) | different by design |
 | Backup: ciphertexts the owner writes to itself under seed-derived keys | C: the self key source with the note profile (Section 3.4) | proposed |
-| The tension with forward secrecy, options (a) to (d) | `k` is fixed, so this is option (a) in effect: whoever holds the seed re-derives every channel from its opening | stated (Security Considerations, "No forward secrecy within a channel") |
+| The tension with forward secrecy, options (a) to (d) | `k` is fixed, so this is option (a) in effect: whoever holds the seed re-derives every channel from its opening | stated (ERC-PPPP's Security Considerations, "No forward secrecy within a channel") |
 | Several devices | C: two devices sending on one stream reuse counters, which is fatal under SAP; each device opens its own channel | proposed |
 
 On the secparam note's properties:
@@ -427,34 +433,45 @@ On the secparam note's properties:
 
 ## 10. How the repository splits
 
-The code is split (step 1 below).
-The specification and the vectors are not yet: their rows are **proposed**.
+The code and the specification are split (steps 1 and 2 below).
+The first draft's sections went here:
 
-| specification and vectors | go to |
+| first draft | now |
 |---|---|
-| §1, common definitions | SAP |
-| §2.1, profile requirements | B (Section 5) |
-| §2.2, payment secrets | C, as SAP's forward stream |
-| §2.3, discovery | E, with SAP's list |
-| §2.4 and §2.5, sender and scanner | C (counters, the window) and SAP (the match test, the announcement) |
-| §2.6, channel state | C (state, roles, recovery) and D (re-delivery) |
-| §2.7, recipient | SAP |
-| §3, the `schemeId` 3 profile | B: the ERC-8441 key source |
-| §4, wire format | SAP and D |
-| Rationale, "Ciphertext transport, re-delivery and key rotation" | D and A |
-| V5-01, secrets per counter | C |
-| V5-02 to V5-06, V5-08, memos and the address | SAP |
-| V5-07, the window | C, with SAP's match test |
-| V5-09, the entry | E |
-| V5-10 to V5-16, keys, combiner and opening | B |
+| §1, common definitions | ERC-WWWW §1 |
+| §2.1, profile requirements | ERC-PPPP §3 |
+| §2.2, payment secrets | ERC-PPPP §4 (the stream secret) and ERC-WWWW §2 (SAP's label) |
+| §2.3, discovery | ERC-WWWW §3 |
+| §2.4 and §2.5, sender and scanner | ERC-PPPP §5 and §6 (counters, the window) and ERC-WWWW §4 and §5 (the announcement, the match test) |
+| §2.6, channel state | ERC-PPPP §7 |
+| §2.7, recipient | ERC-WWWW §6 |
+| §2.8, errors and skips | ERC-PPPP §10 and ERC-WWWW §8 |
+| §3, the `schemeId` 3 profile | ERC-KKKK §2 to §6 and §8 |
+| §4, wire format | ERC-WWWW §7 and ERC-KKKK §7 |
+| Rationale, "Ciphertext transport, re-delivery and key rotation" | ERC-KKKK's Rationale |
+
+No requirement changed in the split.
+ERC-PPPP states the requirements on key sources and usage profiles without assuming an ERC-5564 payment,
+and adds the list a usage profile has to state (ERC-PPPP §8) and the one a delivery mechanism has to state (ERC-PPPP §9);
+ERC-WWWW §9 checks SAP against the first, and ERC-KKKK §8 checks the `schemeId` 3 key source against ERC-PPPP §3.
+
+The vectors keep their ids and their values, and each moves to the file of the document it pins.
+Three rows' notes changed, to cite the new sections.
+
+| rows | file | document |
+|---|---|---|
+| V1-01 to V1-07 | `section-1.json` | ERC-WWWW §1 |
+| V5-02 to V5-06, V5-08, V5-09: memos, the address, the entry | `section-2.json` | ERC-WWWW |
+| V5-01, V5-07: secrets per counter, the window | `section-3.json` | ERC-PPPP, with SAP's label and match test |
+| V5-10 to V5-16: keys, combiner and opening | `section-4.json` | ERC-KKKK |
 
 The code in `crates/channel` is split this way:
 
 | module | part | holds |
 |---|---|---|
-| `pairwise.rs` | C, the core | `stream_secret`; `Counter`, a sender's counter on one stream; `Window`, a scanner's window on one stream; `SCAN_LOOKAHEAD`; the role tags |
-| `sap.rs` | SAP, `schemeId` 5 | §1; `payment_secret`, which is `stream_secret` under SAP's label; the registry entry (§2.3); `Memo`; `SenderChannel`, `ScannerChannel` and `ScannerChannels`; `Match`; `spend_key` |
-| `scheme3.rs` | B, the ERC-8441 key source | unchanged, apart from its imports |
+| `pairwise.rs` | C, the core, ERC-PPPP | `stream_secret`; `Counter`, a sender's counter on one stream; `Window`, a scanner's window on one stream; `SCAN_LOOKAHEAD`; the role tags |
+| `sap.rs` | SAP, `schemeId` 5, ERC-WWWW | the offset and view tag (ERC-WWWW §1); `payment_secret`, which is `stream_secret` under SAP's label; the registry entry (ERC-WWWW §3); `Memo`; `SenderChannel`, `ScannerChannel` and `ScannerChannels`; `Match`; `spend_key` |
+| `scheme3.rs` | B, the ERC-8441 key source, ERC-KKKK | unchanged, apart from its imports |
 
 This differs from the first plan in two places:
 
@@ -471,7 +488,7 @@ The steps, in order.
 Each step keeps every existing vector passing.
 
 1. Split the code into core, `sap` and a key-source module, with no change in behaviour. **Done.**
-2. Split the specification the same way, with no change to what it requires.
+2. Split the specification the same way, with no change to what it requires. **Done.**
 3. Add SAP's reply stream and the note profile, with new vectors.
 4. Add a blob-carried ERC-8441 key source, with its detection and recovery paths (Section 6).
 5. Add the commitment-and-URI entry to A and E.
@@ -482,7 +499,7 @@ Decided:
 
 - **One counter and one window per stream** (Section 3.3).
 - **One `k` may serve several usage profiles**, separated by their labels (Section 3.5).
-- **SAP's forward stream keeps its label**, so the Section 2 vectors stand (Section 3.2).
+- **SAP's forward stream keeps its label**, so the V5 vectors stand (Section 3.2).
 
 Open:
 

@@ -1,4 +1,4 @@
-# Conformance vector plan — schemeId 5, and what it shares
+# Conformance vector plan — pairwise channels, schemeId 5 payments and the schemeId 3 key source
 
 ## 1. Each test vector is explainable
 
@@ -36,8 +36,8 @@ generator runs no KEM, so the rows use three keys:
 - **V5-10's recipient** holds the `(d, z)` of an ACVP keygen case, so its schemeId 3
   meta-address carries NIST's `ek`. It is not ERC-8441's V3-09 recipient.
 - **V5-12's channel key** comes from an ACVP encapsulation case (`ek`, `m`, `ct`, `ss_pq`) and
-  a fixed `esk`. The channel rows V5-01 to V5-08 start from that key and V5-10's
-  `spending_pk`, so they pin the channel without any KEM.
+  a fixed `esk`. The channel and memo rows V5-01 to V5-08 start from that key and V5-10's
+  `spending_pk`, so they pin the channel and its memos without any KEM.
 - **V5-14, V5-15 and V5-16** take an ACVP decapsulation case, whose `dk` exists only in
   expanded form, as the recipient's KEM key, and give `ss_pq` for an implementation that holds
   keys as `(d, z)` seeds.
@@ -59,23 +59,41 @@ generator runs no KEM, so the rows use three keys:
 Section1 is ERC-8441's, row for row: every value in `section-1.json` is the same, and only
 V1-07's note differs, because it cites this document's sections.
 
-## 3. Section2 — schemeId 5
+## 3. Section2 — schemeId 5 payments (ERC-WWWW)
 
-Sections 2 and 4 of the ERC (the channel and its wire format) come first, then Section 3 (the
-schemeId 3 profile). ERC-8441's own rows (its key generation, meta-address decoding,
+ERC-WWWW Sections 2 to 7: memos, their stealth keys and wire shape, the address as the deciding
+test, and the discovery entry. ERC-8441's own rows (its key generation, meta-address decoding,
 encapsulation key check and announcement parsing) are ERC-8441's vectors and are not repeated.
 
 | id | claim | given | expect | wrong |
 |---|---|---|---|---|
-| V5-01 | `ss_i = SHA256("pq-stealth/pairwise-payment/v1" ‖ k_pairwise ‖ u128be(i))` | V5-12's key, counters 1, 2 and 2^64 | three payment secrets and view tags | an 8-byte counter, a little-endian one, or the separator appended: each a different secret, and the counter is never published to correct it |
 | V5-02 | a memo is `stealthAddress`, an empty `ephemeralPubKey` and the view tag, and memos start at counter 1 | V5-12's key and V5-10's `spending_pk`, counters 1 to 3 | three memos of 1-byte payload | a memo at counter 0, which no scanner tries; or the counter on the wire |
 | V5-03 | the stealth key pair of a memo | V5-10's spending key and `ss_1`; then `spending_sk = n − 1` | `H(ss_1)`, `stealth_pk`, `stealth_sk`, the address; the sum past `n` reduced mod `n` | a multiplicative tweak; hashing `k_pairwise` instead of `ss_1`, which gives one address for the whole channel; reducing mod 2^256 |
 | V5-04 | `address = keccak256(uncompressed(pk)[1..])[12..32]` | V5-03's `stealth_pk`, both encodings | the 20-byte address and its EIP-55 form | keccak of the compressed form; with the `0x04` prefix; `[0..20]` |
 | V5-05 | under schemeId 5 a memo is the only shape: an empty `ephemeralPubKey` and a non-empty `metadata`, and any other shape is a skip at the entry point | `ephemeralPubKey` of 0, 1, 33, 1 601 B; `metadata` of 0, 1, 57 B | memo for 0 B with non-empty `metadata`; skip otherwise | raising on a stranger's bytes; or reading a 1 601-byte field under schemeId 5 as an opening, which only its base scheme's `schemeId` carries |
 | V5-06 | the view tag is `metadata[0]`, and later bytes are ignored | a memo's `metadata` = the tag alone, then the tag and ERC-5564's 56-byte native-token block | both parse, to the same tag | requiring `metadata` to be exactly one byte, which skips every sender following ERC-5564's token-metadata recommendation |
-| V5-07 | the window: a memo is tried at every unmatched counter `c ≥ 1` with `h − SCAN_LOOKAHEAD < c ≤ h + SCAN_LOOKAHEAD` | V5-12's channel just opened, `h = 0`, `SCAN_LOOKAHEAD = 20`, memos sent at counters 21, 20, 1, 1, 21, 41, 2, 22 | skip, match 20, match 1, skip, match 21, match 41, skip, match 22 | trying only counters above `h`, which loses out-of-order memos; an unbounded window below `h`; or matching a replayed memo twice |
 | V5-08 | the announced `stealthAddress` decides a memo | V5-12's channel at `h = 0`; the memo at counter 1, then with another address | match; skip, and `h` stays 0 | matching memos on the one-byte tag, which foreign memos carry 1 time in 256 per counter tried |
 | V5-09 | the schemeId 5 registry entry is a non-empty, strictly increasing list of one-byte base `schemeId`s, none 0 or 5; a sender sends memos on a channel only if the entry lists its base scheme | entries `03`, `0103`, `01`, empty, `00`, `0303`, `0301`, `0305`, for a channel opened under schemeId 3 | memos, memos, no memos, then no memos for the empty and the four malformed entries | sending memos to a recipient that does not list the base scheme, whose scanner opened no channel; or reading a malformed entry leniently |
+
+## 4. Section3 — pairwise channels (ERC-PPPP)
+
+ERC-PPPP Sections 4 and 6: the stream secret and the window. Both rows use the payment stream's
+label, and V5-07 carries its messages as memos, because a stream needs a usage profile to be
+tested at all; what they pin is the channel's rule.
+
+| id | claim | given | expect | wrong |
+|---|---|---|---|---|
+| V5-01 | `ss_i = SHA256("pq-stealth/pairwise-payment/v1" ‖ k_pairwise ‖ u128be(i))` | V5-12's key, counters 1, 2 and 2^64 | three payment secrets and view tags | an 8-byte counter, a little-endian one, or the separator appended: each a different secret, and the counter is never published to correct it |
+| V5-07 | the window: a memo is tried at every unmatched counter `c ≥ 1` with `h − SCAN_LOOKAHEAD < c ≤ h + SCAN_LOOKAHEAD` | V5-12's channel just opened, `h = 0`, `SCAN_LOOKAHEAD = 20`, memos sent at counters 21, 20, 1, 1, 21, 41, 2, 22 | skip, match 20, match 1, skip, match 21, match 41, skip, match 22 | trying only counters above `h`, which loses out-of-order memos; an unbounded window below `h`; or matching a replayed memo twice |
+
+## 5. Section4 — the schemeId 3 key source (ERC-KKKK)
+
+ERC-KKKK Sections 3 to 7: the recipient's keys, the channel key and the inputs it binds, the
+opening as an unchanged ERC-8441 payment, matching an opening, and replayed and re-delivered
+openings.
+
+| id | claim | given | expect | wrong |
+|---|---|---|---|---|
 | V5-10 | the schemeId 3 profile's recipient keys are ERC-8441's, deterministic in the seed | a 128-byte seed whose `kem_seed` is ACVP keygen `(d, z)` | the 1 634-byte schemeId 3 meta-address, the 96-byte tracking key, the 32-byte master | calling the KEM's randomness-taking keygen and ignoring `kem_seed`: undetectable until the owner restores from seed and can open no channel |
 | V5-11 | the channel-key domain separator `"pq-stealth/pairwise/v1"` is the first input, neither appended nor length-prefixed | the IKM | `k_pairwise` | appending it, or length-prefixing it |
 | V5-12 | IKM is exactly `ss_ec ‖ ss_pq ‖ epk ‖ ct ‖ viewing_pk_ec ‖ ek`, in that order, with `ss_ec` the x-coordinate alone | the six parts, from `esk` and ACVP encapsulation tcId 51 | `k_pairwise` | any other order, and any omission; the three-field form; the KEM-only key `SHA3-256("pq-stealth/pairwise-pq/v1" ‖ ss_pq)`; `ss_ec` as a 33-byte compressed point |
@@ -87,7 +105,7 @@ encapsulation key check and announcement parsing) are ERC-8441's vectors and are
 | V5-15 | a view-tag mismatch is a skip that opens nothing, and decapsulation does not fail | ACVP decapsulation tcId 97, `modified ciphertext`, as the recipient's KEM key; an opening with the derived address and a wrong tag | 32 bytes and no error; skip, nothing opened; match and open after correcting only the tag | opening a channel because decapsulation succeeded, which keeps a channel for every schemeId 3 payment anyone publishes |
 | V5-16 | a replayed opening opens one channel and reports no second payment, and re-delivers the channel to a scanner that missed it | V5-14's opening and its memo at counter 1, in two orders: opening, memo, opening; then memo, opening, memo | match 0, match 1, skip; one channel, `h = 1`. Then skip, match 0, match 1 | opening the channel again, which rewinds `h` or reports counter 0 twice; or refusing a replay outright, which leaves a scanner that missed the opening without its channel |
 
-## 4. Deliverables, in order
+## 6. Deliverables, in order
 
 1. `tools/gen_vectors.py`: standalone, Python standard library only, with its arithmetic in
    `tools/vecprim.py`. It imports nothing from the implementation in `crates/`, and emits one
@@ -95,12 +113,12 @@ encapsulation key check and announcement parsing) are ERC-8441's vectors and are
 2. `vectors/*.json`: the sets above, committed.
 3. `crates/channel/src/spec_vectors.rs`: runs every row through the reference implementation.
 
-## 5. What no fixture can check
+## 7. What no fixture can check
 
 | | why a fixture cannot reach it |
 |---|---|
-| role separation (Section 2.6) | a requirement on the shape of state, not an input/output pair. The reference has separate sender and scanner types and role-tagged persistence, unit-tested |
-| a counter whose offset fails | no findable counter makes `H(ss_i)` fail, so the sender's skip (Section 2.4) has no input to pin |
+| role separation (ERC-PPPP Section 7) | a requirement on the shape of state, not an input/output pair. The reference has separate sender and scanner types and role-tagged persistence, unit-tested |
+| a counter whose offset fails | no findable counter makes `H(ss_i)` fail, so the sender's skip (ERC-WWWW Section 4) has no input to pin |
 | sender randomness and counter non-reuse | properties of a sequence of calls |
 | the master-recovery hazard | an assertion about what an implementation must not disclose |
 | recovery with a wider window | a choice of the recovering scanner; the reference tests it as a unit |

@@ -1,4 +1,7 @@
-//! The schemeId 3 profile (§3): every ERC-8441 payment also opens a channel.
+//! The schemeId 3 key source: every ERC-8441 payment also opens a channel.
+//!
+//! Specified by `spec/ERC-KKKK-erc8441-channel-keys.md`. A bare section number in this module
+//! is that document's.
 //!
 //! In `spec/ARCHITECTURE.md`'s terms this is a key-source profile (B): it gives the pairwise
 //! core ([`crate::pairwise`]) its channel key, and hands the channel to the SAP usage profile
@@ -6,11 +9,11 @@
 //!
 //! An ERC-8441 sender encapsulates to the recipient's ML-KEM-1024 key and combines the KEM and
 //! ECDH secrets into its payment secret under `"pq-stealth/hybrid-payment/v1"`. This profile
-//! derives the channel key from the same six inputs under `"pq-stealth/pairwise/v1"` (§3.2).
+//! derives the channel key from the same six inputs under `"pq-stealth/pairwise/v1"` (§4).
 //! The schemeId 3 announcement is unchanged, and nothing on chain marks it as an opening.
 //!
 //! The module implements the parts of ERC-8441 an opening needs (its keys, its combiner, its
-//! payment and its match) from §3 of this ERC, which restates them. It is not an ERC-8441
+//! payment and its match) from ERC-KKKK, which restates them. It is not an ERC-8441
 //! implementation; the schemeId 3 tree has one.
 //!
 //! ```text
@@ -32,23 +35,23 @@ use crate::sap::{Master, Match, ScannerChannels, SenderChannel, stealth_address_
 /// The base scheme this profile opens channels from: ERC-8441's `schemeId`.
 pub const SCHEME_ID: u64 = 3;
 
-/// Keygen seed length: `spending_seed(32) ‖ viewing_ec_seed(32) ‖ kem_seed(64)`. §3.1.
+/// Keygen seed length: `spending_seed(32) ‖ viewing_ec_seed(32) ‖ kem_seed(64)`. §3.
 pub const KEYGEN_SEED_BYTES: usize = 128;
 
 /// Seed length for the deterministic [`open`]: `esk(32) ‖ m(32)`. Not from either ERC, which
-/// require CSPRNG randomness (§3.3); [`open_random`] is the sender for real payments.
+/// require CSPRNG randomness (§5); [`open_random`] is the sender for real payments.
 pub const OPENING_SEED_BYTES: usize = 64;
 
-/// Meta-address length: `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)`. §3.1.
+/// Meta-address length: `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)`. §3.
 pub const META_ADDRESS_BYTES: usize = 66 + MlKem1024::EK_BYTES;
 
 /// An opening's `ephemeralPubKey`: `epk` (33) then `ct` (1 568). ERC-8441's wire format.
 pub const EPHEMERAL_PUB_KEY_BYTES: usize = 33 + MlKem1024::CT_BYTES;
 
-/// ERC-8441's payment-secret domain separator. §3.2.
+/// ERC-8441's payment-secret domain separator. §4.
 pub const DS_PAYMENT: &[u8] = b"pq-stealth/hybrid-payment/v1";
 
-/// This profile's channel-key domain separator. §3.2. Differs from [`DS_PAYMENT`], so the
+/// This profile's channel-key domain separator. §4. Differs from [`DS_PAYMENT`], so the
 /// schemeId 3 payment secret and the channel key are never derivable from one another.
 pub const DS_CHANNEL: &[u8] = b"pq-stealth/pairwise/v1";
 
@@ -58,10 +61,10 @@ pub const DS_CHANNEL: &[u8] = b"pq-stealth/pairwise/v1";
 const RANDOM_DRAWS: usize = 64;
 
 // ------------------------------------------------------------------------------------------
-// Keys, §3.1: ERC-8441's
+// Keys, §3: ERC-8441's
 // ------------------------------------------------------------------------------------------
 
-/// ERC-8441's registry blob: spending point, viewing point, ML-KEM `ek`. §3.1 order.
+/// ERC-8441's registry blob: spending point, viewing point, ML-KEM `ek`. §3 order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetaAddress {
     /// Spending public key every payment address is derived from, the opening's and the
@@ -101,7 +104,7 @@ impl MetaAddress {
         &self.ek
     }
 
-    /// The registry encoding, ERC-6538 `registerKeys(3, meta)`. §3.1.
+    /// The registry encoding, ERC-6538 `registerKeys(3, meta)`. §3.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         [
@@ -113,7 +116,7 @@ impl MetaAddress {
     }
 
     /// Decode and validate a registry entry: exactly [`META_ADDRESS_BYTES`], both points
-    /// compressed `0x02`/`0x03` and on the curve. §3.1.
+    /// compressed `0x02`/`0x03` and on the curve. §3.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != META_ADDRESS_BYTES {
@@ -128,7 +131,7 @@ impl MetaAddress {
     }
 }
 
-/// Delegatable scan material, `viewing_ec ‖ d ‖ z`. §3.1. A scanner holding it opens every
+/// Delegatable scan material, `viewing_ec ‖ d ‖ z`. §3. A scanner holding it opens every
 /// channel and sees every payment, schemeId 3 and memos alike (Security Considerations).
 #[derive(Clone)]
 pub struct Tracking {
@@ -163,7 +166,7 @@ impl Tracking {
 }
 
 /// Derive `(meta, master, tracking)` from a 128-byte seed. Deterministic. ERC-8441's key
-/// generation, §3.1.
+/// generation, §3.
 ///
 /// # Errors
 ///
@@ -195,7 +198,7 @@ pub fn keygen(seed: &[u8]) -> Result<(MetaAddress, Master, Tracking), Error> {
 /// A tracking key checked against a meta-address, plus what scanning reuses.
 ///
 /// Only [`bind`] builds one: comparing the recomputed `viewing_ec·G` and `ek` with the
-/// registered values before scanning (§3.4) is not skippable here. A corrupted `(d, z)`
+/// registered values before scanning (§6) is not skippable here. A corrupted `(d, z)`
 /// otherwise expands into a valid key pair for a different key and every scan finds nothing,
 /// with no error anywhere.
 #[derive(Clone)]
@@ -207,7 +210,7 @@ pub struct Scanner {
     spending: CompressedPoint,
 }
 
-/// Recompute `ek` from `(d, z)` and require it equal `registered`. §3.4.
+/// Recompute `ek` from `(d, z)` and require it equal `registered`. §6.
 ///
 /// # Errors
 ///
@@ -221,7 +224,7 @@ pub fn verified_ek(kem_seed: &[u8], registered: &[u8]) -> Result<Vec<u8>, Error>
     Ok(ek)
 }
 
-/// Check `tracking` against `meta` and cache what scanning reuses. §3.4.
+/// Check `tracking` against `meta` and cache what scanning reuses. §6.
 ///
 /// # Errors
 ///
@@ -242,11 +245,11 @@ pub fn bind(tracking: &Tracking, meta: &MetaAddress) -> Result<Scanner, Error> {
 }
 
 // ------------------------------------------------------------------------------------------
-// The combiner, §3.2
+// The combiner, §4
 // ------------------------------------------------------------------------------------------
 
 /// `hybrid_combine(DS, ss_ec, ss_pq, epk, ct, viewing_pk_ec, ek)` =
-/// `SHA3-256(DS ‖ ss_ec ‖ ss_pq ‖ epk ‖ ct ‖ viewing_pk_ec ‖ ek)`. ERC-8441's combiner, §3.2.
+/// `SHA3-256(DS ‖ ss_ec ‖ ss_pq ‖ epk ‖ ct ‖ viewing_pk_ec ‖ ek)`. ERC-8441's combiner, §4.
 ///
 /// # Errors
 ///
@@ -277,7 +280,7 @@ pub fn hybrid_combine(
     Ok(out)
 }
 
-/// ERC-8441's payment secret, `hybrid_combine("pq-stealth/hybrid-payment/v1", …)`. §3.2.
+/// ERC-8441's payment secret, `hybrid_combine("pq-stealth/hybrid-payment/v1", …)`. §4.
 ///
 /// # Errors
 ///
@@ -293,7 +296,7 @@ pub fn payment_secret(
     hybrid_combine(DS_PAYMENT, ss_ec, ss_pq, epk, ct, viewing_pk_ec, ek)
 }
 
-/// The channel key, `hybrid_combine("pq-stealth/pairwise/v1", …)`. §3.2.
+/// The channel key, `hybrid_combine("pq-stealth/pairwise/v1", …)`. §4.
 ///
 /// # Errors
 ///
@@ -310,7 +313,7 @@ pub fn channel_key(
 }
 
 // ------------------------------------------------------------------------------------------
-// The opening, §3.3 and §3.4
+// The opening, §5 and §6
 // ------------------------------------------------------------------------------------------
 
 /// A schemeId 3 payment, which under this profile also opens a channel. ERC-8441's
@@ -406,7 +409,7 @@ impl Opening {
 }
 
 /// Pay `meta` under schemeId 3 with randomness from the operating system's CSPRNG, and open
-/// a channel with the same encapsulation. §3.3.
+/// a channel with the same encapsulation. §5.
 ///
 /// This is the sender for real payments. `esk` and ML-KEM's `m` are drawn again if `esk` or
 /// the payment's offset is out of range, as ERC-8441 requires.
@@ -455,7 +458,7 @@ pub fn open(meta: &MetaAddress, seed: &[u8]) -> Result<(Opening, SenderChannel),
     finish_open(meta, esk, epk, |ek| MlKem1024::encapsulate(ek, &seed[32..]))
 }
 
-/// §3.3 once `esk` is chosen: ECDH, encapsulation, ERC-8441's payment, then the channel key.
+/// §5 once `esk` is chosen: ECDH, encapsulation, ERC-8441's payment, then the channel key.
 fn finish_open(
     meta: &MetaAddress,
     esk: &Bytes32,
@@ -478,7 +481,7 @@ fn finish_open(
 }
 
 /// Scan a schemeId 3 announcement: match ERC-8441's payment (the view tag, then the address
-/// decides) and, on a match, open its channel in `book`. §3.4.
+/// decides) and, on a match, open its channel in `book`. §6.
 ///
 /// Returns the schemeId 3 payment as the channel's counter 0, once: an opening whose channel
 /// `book` already holds returns [`None`] and changes nothing. A replay re-delivers an opening
@@ -497,7 +500,7 @@ pub fn admit(book: &mut ScannerChannels, scanner: &Scanner, opening: &Opening) -
     book.open(&m.channel_key, scanner.spending).then_some(m)
 }
 
-/// §3.4 from the two shared secrets on: ERC-8441's payment secret, its view tag, its address,
+/// §6 from the two shared secrets on: ERC-8441's payment secret, its view tag, its address,
 /// and only then the channel key. Split out so the vectors whose KEM key exists only in
 /// expanded form can start from a given `ss_pq`.
 pub(crate) fn match_secrets(

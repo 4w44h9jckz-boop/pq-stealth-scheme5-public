@@ -86,7 +86,7 @@ def _cases(context: Context) -> list[Case]:
     not a sample of anything.
 
     The token-metadata rows append ERC-5564's native-token metadata for 1 ETH after the view
-    tag, which Section 4 allows a sender to add.
+    tag, which ERC-WWWW Section 7 allows a sender to add.
     """
     fixture = context.fixture
     token = native_token_metadata(TOKEN_METADATA_AMOUNT)
@@ -110,9 +110,9 @@ def _cases(context: Context) -> list[Case]:
         if payment.scheme_id != derive_sizes.SHAPE_SCHEME_ID[shape_name]:
             raise RuntimeError(f"fixture {label} is not announced under {shape_name}'s id")
         if (len(payment.ephemeral_pub_key), len(payment.metadata)) != shape:
-            raise RuntimeError(f"fixture {label} does not match Section 4's shape")
+            raise RuntimeError(f"fixture {label} does not match its wire shape")
         if (len(payment.ephemeral_pub_key), len(payment.metadata + token)) != token_shape:
-            raise RuntimeError(f"token-metadata {label} does not match Section 4's shape")
+            raise RuntimeError(f"token-metadata {label} does not match its wire shape")
         cases += [
             Case(
                 label,

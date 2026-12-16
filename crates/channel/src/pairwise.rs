@@ -1,5 +1,6 @@
 //! The pairwise core: what a channel needs whatever its payments are used for
-//! (`spec/ARCHITECTURE.md`, Section 3).
+//! (`spec/ARCHITECTURE.md`, Section 3), specified by `spec/ERC-PPPP-pairwise-channels.md`. A
+//! bare section number in this module is that document's.
 //!
 //! A key-source profile gives both parties a 32-byte channel key `k` ([`crate::scheme3`] is
 //! the one this crate implements). This module derives a stream's secrets from `k`
@@ -9,7 +10,7 @@
 //! [`crate::sap`] is the usage profile for schemeId 5.
 //!
 //! A stream is one usage profile in one direction, named by its label. The only stream today is
-//! SAP's initiator-to-responder stream, whose label is [`crate::sap::DS_PAYMENT`] (§2.2).
+//! SAP's initiator-to-responder stream, whose label is [`crate::sap::DS_PAYMENT`] (§4).
 
 use std::collections::BTreeSet;
 
@@ -17,34 +18,34 @@ use pqsa_core::{Bytes32, Error};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// Width of a counter in [`stream_secret`]. A counter is never published. §2.2.
+/// Width of a counter in [`stream_secret`]. A counter is never published. §4.
 /// `u128::to_be_bytes` is exactly this encoding.
 pub const COUNTER_BYTES: usize = 16;
 const _: () = assert!(COUNTER_BYTES == core::mem::size_of::<u128>());
 
 /// A stream's first counter. Counter 0 is never derived: in SAP's forward stream it is the slot
-/// of the payment that opened the channel, which belongs to the key source (§2.2).
+/// of the payment that opened the channel, which belongs to the key source (§4).
 pub const FIRST_COUNTER: u128 = 1;
 
-/// §2.5's `SCAN_LOOKAHEAD`: how far above the highest matched counter a scanner tries, and how
+/// §6's `SCAN_LOOKAHEAD`: how far above the highest matched counter a scanner tries, and how
 /// far below it it still accepts a message that arrived out of order.
 pub const SCAN_LOOKAHEAD: usize = 20;
 
-/// The reference's operational ceiling on a scanner's window. Not normative: §2.5 lets a
+/// The reference's operational ceiling on a scanner's window. Not normative: §6 lets a
 /// scanner use a larger window, and this bound only stops a corrupt local record from
 /// demanding a huge allocation before any policy sees it.
 pub const SCAN_LOOKAHEAD_MAX: usize = 1 << 16;
 
-/// Role tag for persisted SENDER state. §2.6. The first byte of a sender's record.
+/// Role tag for persisted SENDER state. §7. The first byte of a sender's record.
 pub const ROLE_SENDER: u8 = 0x01;
-/// Role tag for persisted SCANNER state. §2.6. The first byte of a scanner's record.
+/// Role tag for persisted SCANNER state. §7. The first byte of a scanner's record.
 pub const ROLE_SCANNER: u8 = 0x02;
 
 /// Bytes of [`Window::to_bytes`] before its bitmap: `high(16) ‖ lookahead(4)`.
 pub const WINDOW_HEADER_BYTES: usize = COUNTER_BYTES + 4;
 
 /// `SHA256(label ‖ k ‖ u128be(counter))`: the secret of the stream `label` at `counter`.
-/// §2.2 is this function under SAP's label.
+/// §4 is this function under SAP's label.
 ///
 /// Labels of different streams must differ. `k` and the counter have fixed lengths, so
 /// distinct labels give distinct hash inputs without a length prefix.
@@ -61,10 +62,10 @@ pub fn stream_secret(label: &[u8], k: &Bytes32, counter: u128) -> Zeroizing<Byte
 }
 
 // ------------------------------------------------------------------------------------------
-// Sender, §2.4
+// Sender, §5
 // ------------------------------------------------------------------------------------------
 
-/// A sender's next unused counter on one stream. §2.4.
+/// A sender's next unused counter on one stream. §5.
 ///
 /// Counters are handed out once each, in increasing order, from [`FIRST_COUNTER`]. Persist the
 /// counter before announcing the message that uses it: what a repeated counter costs depends
@@ -93,7 +94,7 @@ impl Counter {
     ///
     /// # Errors
     ///
-    /// [`Error::CounterExhausted`] if the counter would reach 2¹²⁸ − 1, which §2.4 forbids so
+    /// [`Error::CounterExhausted`] if the counter would reach 2¹²⁸ − 1, which §5 forbids so
     /// that the next counter still fits in 16 bytes. Nothing changes.
     pub fn take(&mut self) -> Result<u128, Error> {
         let counter = self.next;
@@ -131,10 +132,10 @@ impl Counter {
 }
 
 // ------------------------------------------------------------------------------------------
-// Scanner, §2.5
+// Scanner, §6
 // ------------------------------------------------------------------------------------------
 
-/// A scanner's window on one stream. §2.5.
+/// A scanner's window on one stream. §6.
 ///
 /// It keeps the highest matched counter `high` (0 when opened) and the counters it has matched
 /// in `(high − L, high]`, where `L` is its lookahead. Counter 0 counts as matched, since it is
@@ -152,7 +153,7 @@ pub struct Window {
 }
 
 impl Window {
-    /// The window of a stream just opened: `high = 0`, and counter 0 matched. §2.5, §2.6.
+    /// The window of a stream just opened: `high = 0`, and counter 0 matched. §6, §7.
     ///
     /// # Errors
     ///
@@ -186,7 +187,7 @@ impl Window {
     }
 
     /// The counters to try, in increasing order. The top is capped at 2¹²⁸ − 2, the highest
-    /// counter a sender can use (§2.4).
+    /// counter a sender can use (§5).
     pub fn candidates(&self) -> impl Iterator<Item = u128> + '_ {
         let top = self
             .high

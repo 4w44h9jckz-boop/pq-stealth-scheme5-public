@@ -1,23 +1,25 @@
 # The reference implementation's workspace.
 #
 # Four crates -- `core`, `ec`, `kem`, `channel` -- and no others: the closure of what the
-# specification in this tree (`spec/ERC-WWWW-schemeid5.md`) describes. `core`, `ec` and `kem`
+# specifications in this tree (`spec/ERC-PPPP-*.md`, `spec/ERC-WWWW-*.md`, `spec/ERC-KKKK-*.md`)
+# describe. `core`, `ec` and `kem`
 # are shared with the schemeId 3 tree (ERC-8441), checked by `tools/check_shared.py`; `core` and
-# `kem` carry the move to ML-KEM-1024 ahead of that tree. `channel` is schemeId 5.
+# `kem` carry the move to ML-KEM-1024 ahead of that tree. `channel` is the channel, schemeId 5
+# and the schemeId 3 key source.
 #
 # **Ten direct external crates**, each with a concrete role. The four
 # cryptographic ones:
 #
-#   * `k256`      secp256k1. The SEC1 `0x05` compact-tag hazard -- stated in §2.2 -- is a
+#   * `k256`      secp256k1. The SEC1 `0x05` compact-tag hazard -- stated by ERC-8441 -- is a
 #                 property of THIS stack; a different curve library would not reproduce the
 #                 defect it warns about.
-#   * `ml-kem`    ML-KEM-1024. §1 requires seed-form keygen (`KeyGen_internal`), and the
+#   * `ml-kem`    ML-KEM-1024. ERC-KKKK §3 requires seed-form keygen (`KeyGen_internal`), and the
 #                 vectors and this implementation's reproducible fixtures need
 #                 `Encaps_internal`, so a library exposing only `Encaps`/`KeyGen` would not do.
 #   * `sha2`      SHA-256, for the offset, the view tag and each payment secret.
 #   * `sha3`      SHA3-256 for the channel-key combiner, and Keccak-256 for the address. Both live here,
-#                 and the difference between them is ONE PADDING BYTE -- which is why §1 names
-#                 keccak256 and SHA3-256 separately and why a vector pins them apart.
+#                 and the difference between them is ONE PADDING BYTE -- which is why the drafts
+#                 name keccak256 and SHA3-256 separately and why a vector pins them apart.
 #
 # The others: `hkdf` (the wallet seed KDF), `getrandom` (an opening's CSPRNG),
 # `zeroize` (owned secret buffers), `secrecy` (redacted spending-key export), plus
@@ -80,7 +82,7 @@ secrecy = { version = "0.10.3", default-features = false }
 # RustCrypto's rather than hand-rolled. The golden bytes in `crates/core` pin this crate's own
 # output; nothing in the tree checks them against an independent HKDF.
 hkdf = { version = "0.12", default-features = false }
-# The operating system's CSPRNG, for an opening's `esk` and ML-KEM's `m` (§3.3). Fallible,
+# The operating system's CSPRNG, for an opening's `esk` and ML-KEM's `m` (ERC-KKKK §5). Fallible,
 # so an RNG failure is an error rather than a panic.
 getrandom = { version = "0.4", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["alloc"] }

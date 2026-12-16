@@ -9,8 +9,8 @@ No protocol change.
 hence, the announcement layer is post-quantum, the spending is NOT.
 
 The channel does not say how the key was agreed. A payment under another scheme, the base
-scheme, opens the channel, and a profile says how both sides derive the key from it; the spec's
-Section 2.1 lists what a profile must guarantee. The spec gives one profile, for
+scheme, opens the channel, and a key-source profile says how both sides derive the key from it;
+ERC-PPPP Section 3 lists what a key-source profile must guarantee. ERC-KKKK gives one, for
 [ERC-8441 (schemeId 3)](https://github.com/ethereum/ERCs/pull/2059): every schemeId 3
 payment opens a channel. The announcement stays exactly ERC-8441's, and the channel key comes
 from the same hybrid ML-KEM-1024 and secp256k1 ECDH exchange under its own domain separator.
@@ -30,19 +30,27 @@ The all-nonzero classical baseline is 28 313 gas for a 34 B announcement, so an 
 costs 3.11x a classical announcement and a memo 0.95x. In exchange, both sides keep a channel
 key and a counter per channel, and a channel has no forward secrecy.
 
-The specification is `spec/ERC-WWWW-schemeid5.md`. It is a draft: it has no ERC number and
-no `discussions-to` thread yet, and `schemeId` 5 is not reserved with the ERC-5564 authors.
+The specification is three drafts, split as `spec/ARCHITECTURE.md` describes:
+
+| draft | what it specifies | vectors |
+|---|---|---|
+| ERC-PPPP, `spec/ERC-PPPP-pairwise-channels.md` | the pairwise channel: stream secrets, counters, the scanner's window, channel state, and what a key-source or usage profile must state | `section-3.json` |
+| ERC-WWWW, `spec/ERC-WWWW-schemeid5.md` | schemeId 5, stealth payments on a channel: the memo, its match test, the discovery entry, and the gas figures | `section-1.json`, `section-2.json` |
+| ERC-KKKK, `spec/ERC-KKKK-erc8441-channel-keys.md` | the key-source profile for ERC-8441's schemeId 3: every schemeId 3 payment opens a channel | `section-4.json` |
+
+They are drafts: none has an ERC number or a `discussions-to` thread yet, and `schemeId` 5 is
+not reserved with the ERC-5564 authors.
 
 ## What is here
 
 | path | what it is |
 |---|---|
-| `spec/ERC-WWWW-schemeid5.md` | the specification, in the ERCs repository format; its links resolve once it is at `ERCS/erc-WWWW.md` with the vectors under `assets/eip-WWWW/` |
+| `spec/ERC-*.md` | the three drafts, in the ERCs repository format; their links resolve once each is at `ERCS/erc-NNNN.md` with its vector files (table above) under `assets/eip-NNNN/vectors/` |
 | `spec/ARCHITECTURE.md` | a non-normative design note: how the draft splits into a pairwise core, key-source and usage profiles (SAP is one), delivery, a registry and a suite registry, and how that maps to the secparam note's §7.1 |
 | `crates/core` | errors, the delegation check, the deterministic seed streams used by the vectors and the harness, and schemeId 3's `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
 | `crates/kem` | ML-KEM-1024, over `ml-kem`, checked against NIST's own ACVP cases |
-| `crates/channel` | the channel, split as `spec/ARCHITECTURE.md` describes: the pairwise core (`pairwise`): stream secrets, the sender's counter, the scanner's window, role tags; the SAP usage profile, schemeId 5 (`sap`): payment secrets, memos, the discovery entry, the sender's and scanner's channels, persistence, the spend key; and the schemeId 3 key source (`scheme3`): ERC-8441's keys, combiner, payment and match, and the channel key |
+| `crates/channel` | the channel, split as `spec/ARCHITECTURE.md` describes: the pairwise core (`pairwise`, ERC-PPPP): stream secrets, the sender's counter, the scanner's window, role tags; the SAP usage profile, schemeId 5 (`sap`, ERC-WWWW): payment secrets, memos, the discovery entry, the sender's and scanner's channels, persistence, the spend key; and the schemeId 3 key source (`scheme3`, ERC-KKKK): ERC-8441's keys, combiner, payment and match, and the channel key |
 | `vectors/` | the fixtures, each row saying what it pins and which wrong output it catches |
 | `harness/` | the gas harnesses: real transactions against the pinned contracts, with their receipts |
 | `tools/` | fixture generation, size derivation, and offline snapshot/document checks |
@@ -98,7 +106,7 @@ For ML-KEM: the ciphertexts are of **NIST's own ACVP file**, vendored at `vector
   against ERC-8441's payment secret, view tag and address.
 - The recipient's keys are its ERC-8441 keys, registered under schemeId 3. schemeId 5 has no
   keys of its own: its registry entry only lists the base schemes the recipient opens channels
-  for, and a sender sends memos only if the entry lists 3 (spec Section 2.3, V5-09).
+  for, and a sender sends memos only if the entry lists 3 (ERC-WWWW Section 3, V5-09).
 - `ss_3`, ERC-8441's payment secret, and `k_pairwise` are the same combiner over the same six
   inputs under different domain separators (`pq-stealth/hybrid-payment/v1` and
   `pq-stealth/pairwise/v1`), so neither gives the other. Disclosing one payment's `ss_3` does not
@@ -124,7 +132,7 @@ splits it:
 | schemeId 5 registry entry | its own 1 634 B meta-address, which the recipient must not share with schemeId 3 | 1 B per base scheme it accepts memos for |
 | counter 0 | the first contact, with a payment secret derived from the channel key | the opening, with the base scheme's own payment secret; memos start at 1 |
 | ERC-5564's methods | defined for first contacts | not defined: memos need channel state, openings are base-scheme payments |
-| vectors | 31 Section 2 rows | 19, renumbered; ERC-8441's own key and `ek` checks are no longer restated |
+| vectors | 31 Section 2 rows | 19, renumbered and spread over three files by document; ERC-8441's own key and `ek` checks are no longer restated |
 
 ## Differences from the reference channel draft
 
@@ -163,7 +171,7 @@ both sends and receives cannot report its own memos as incoming payments by mist
 ## Randomness and key seeds
 
 `scheme3::open_random` is the sender: it draws `esk` and ML-KEM's `m` from the operating
-system's CSPRNG, as ERC-8441 and the spec's Section 3.3 require. The seeded `scheme3::open` takes
+system's CSPRNG, as ERC-8441 and ERC-KKKK Section 5 require. The seeded `scheme3::open` takes
 that randomness as input so the vectors and the gas harness are reproducible; it is not a sender
 for real payments. The harness feeds it seeds from SHAKE256 over a fixed secret and a counter.
 Its keygen seed is derived with `keygen_seed` from a fixed master key under this tree's own

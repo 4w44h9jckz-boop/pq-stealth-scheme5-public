@@ -137,7 +137,7 @@ def _not_gas() -> set[int]:
     for shape in derive_sizes.SHAPES.values():
         if len(shape) >= 2 and all(isinstance(x, int) for x in shape[:2]):
             out.add(sum(shape[:2]))
-    # §3.2's combiner IKM (the schemeId 3 profile): ss_ec + ss_pq + epk + ct + viewing_pk_ec + ek.
+    # ERC-KKKK §4's combiner IKM: ss_ec + ss_pq + epk + ct + viewing_pk_ec + ek.
     out.add(
         2 * derive_sizes.SCALAR
         + 2 * derive_sizes.SEC1_COMPRESSED

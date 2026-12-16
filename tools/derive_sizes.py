@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-derive this document's byte figures from FIPS 203 and from §4's wire rules.
+"""Re-derive the specification's byte figures from FIPS 203 and from ERC-WWWW §7's wire rules.
 
 **What it covers, and what it does not.** It checks the figures listed in its own tables:
 the announcement payloads and their field splits, the meta-addresses, the registration
@@ -41,16 +41,16 @@ CT_MLKEM1024 = CT
 FIPS_203_EK = 1_568
 FIPS_203_CT = 1_568
 
-# ---- §4's wire rules, and ERC-8441's for the schemeId 3 opening ------------------------
-SEC1_COMPRESSED = 33      # secp256k1 point, SEC1 compressed, per §1
-VIEW_TAG = 1              # §4 rule 2: the FIRST BYTE of `metadata`, in EVERY announcement,
-                          # opening and memo alike. One byte, as ERC-5564 has it: the
-                          # announced `stealthAddress` decides a match (§2.5), so the tag is
+# ---- ERC-WWWW §7's wire rules, and ERC-8441's for the schemeId 3 opening -----------------
+SEC1_COMPRESSED = 33      # secp256k1 point, SEC1 compressed, per ERC-WWWW §1
+VIEW_TAG = 1              # ERC-WWWW §7 rule 2: the FIRST BYTE of `metadata`, in EVERY
+                          # announcement, opening and memo alike. One byte, as ERC-5564 has it: the
+                          # announced `stealthAddress` decides a match (ERC-WWWW §5), so the tag is
                           # a prefilter and nothing needs it wider.
-COUNTER = 16              # §2.2's per-payment counter, u128be. Derived, NEVER on the wire.
+COUNTER = 16              # ERC-PPPP §4's per-message counter, u128be. Derived, NEVER on the wire.
 SCALAR = 32               # a secp256k1 scalar, or a 32-byte seed
 # ERC-5564's recommended token metadata after the view tag: a 4-byte function selector, a
-# 20-byte token address and a 32-byte amount. Optional in `schemeId` 5 (§4 rule 3).
+# 20-byte token address and a 32-byte amount. Optional in `schemeId` 5 (ERC-WWWW §7 rule 3).
 TOKEN_METADATA = 4 + 20 + 32
 SPENDING_PK = 33          # secp256k1, SEC1 compressed
 VIEWING_PK_EC = 33
@@ -66,7 +66,7 @@ ANNOUNCE_ERC = {
         (VIEW_TAG + TOKEN_METADATA,                                      57),
 }
 
-# §4's shape is the PAIR of field lengths, not the total, and the distinction is
+# ERC-WWWW §7's shape is the PAIR of field lengths, not the total, and the distinction is
 # load-bearing: two schemes can share a total and still be distinguishable, because one puts
 # `ct` in `ephemeralPubKey` and the other in `metadata`. Modelling the total alone would
 # call that a collision.
@@ -74,7 +74,7 @@ ANNOUNCE_ERC = {
 # (`ephemeralPubKey`, `metadata`) per row. In the opening, ERC-8441's announcement, `ct`
 # rides in `ephemeralPubKey` after `epk`, so `metadata` is ERC-5564's own: the view tag, which
 # is all the reference sender emits, and optionally ERC-5564's token metadata after it. A
-# memo's `ephemeralPubKey` is EMPTY, and under schemeId 5 that is the only shape (§4).
+# memo's `ephemeralPubKey` is EMPTY, and under schemeId 5 that is the only shape (ERC-WWWW §7).
 SHAPES = {
     "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),
     "schemeId 3 opening, token metadata":
@@ -98,24 +98,24 @@ SHAPE_SCHEME_ID = {
 # Pairs this tree declares indistinguishable by length. Asserted rather than left as a
 # coincidence, and any UNDECLARED pair sharing a shape is a failure -- recognition is by
 # `schemeId` plus the field lengths, so a collision is not a conformance defect, but one
-# that appeared without anyone writing it down would mean §3's recognition rule had gone
+# that appeared without anyone writing it down would mean ERC-KKKK's recognition rule had gone
 # stale. Empty here, and the detector below is what keeps it honest. (The schemeId 3 opening
-# IS an ERC-8441 announcement, byte for byte; it is modelled here because the profile of §3
+# IS an ERC-8441 announcement, byte for byte; it is modelled here because ERC-KKKK
 # makes it this ERC's opening, and its `schemeId` is 3.)
 DECLARED_SHAPE_COLLISIONS: list[tuple[str, str]] = []
 
-# The delegation guard of §3.1 (ERC-8441's) compares `spending_seed` with each 32-byte COMPONENT of the
-# tracking key -- `viewing_ec_seed`, `d`, `z` -- so the count is (len / 32). It used to scan
-# every 32-byte window, (len - 32 + 1) = 65 of them; the windows that straddle a component
-# boundary can only match under a derivation that is already broken, so they were dropped in
-# favour of the independence requirement that actually covers that case.
+# The delegation guard of ERC-KKKK §3 (ERC-8441's) compares `spending_seed` with each 32-byte
+# COMPONENT of the tracking key -- `viewing_ec_seed`, `d`, `z` -- so the count is (len / 32).
+# It used to scan every 32-byte window, (len - 32 + 1) = 65 of them; the windows that straddle
+# a component boundary can only match under a derivation that is already broken, so they were
+# dropped in favour of the independence requirement that actually covers that case.
 DELEGATION = {
     "schemeId 3 profile (viewing_ec(32) || d(32) || z(32) = 96 B)": (96 // SCALAR, 3),
 }
 
 # What a recipient registers. Under the schemeId 3 profile the keys are ERC-8441's meta-address,
 # registered under schemeId 3; schemeId 5's own entry is the list of base schemes, one byte
-# each (§2.3), and the reference registers the single base scheme 3.
+# each (ERC-WWWW §3), and the reference registers the single base scheme 3.
 BASE_SCHEME_ID_BYTES = 1
 META = {
     "schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_634),
@@ -154,7 +154,7 @@ REGISTRATION_RATIOS = {
 # slot. The one exception is a payload whose length is not a multiple of 32 -- schemeId 3's
 # 1 634 B leaves a 2-byte tail sharing its slot with 30 bytes of zero padding, so that slot
 # is all-zero with probability 2**-16. Worth about 0.3 gas in expectation, which is why it
-# is a note and not a term. schemeId 5's one-byte entry is never zero (§2.3 forbids 0).
+# is a note and not a term. schemeId 5's one-byte entry is never zero (ERC-WWWW §3 forbids 0).
 EIP_7623_TOKEN_GAS_STANDARD = 4
 EIP_7623_TOKENS_PER_NONZERO_BYTE = 4
 EIP_7623_TOKENS_PER_ZERO_BYTE = 1
@@ -185,7 +185,7 @@ def main() -> int:
         if derived != quoted:
             bad.append(f"{name}: derived {derived} != quoted {quoted}")
 
-    print("\nshapes are (ephemeralPubKey, metadata) -- the pair, which is what §4 "
+    print("\nshapes are (ephemeralPubKey, metadata) -- the pair, which is what ERC-WWWW §7 "
           "recognises on")
     for name, (epk_len, md_len) in SHAPES.items():
         total = epk_len + md_len
@@ -194,7 +194,8 @@ def main() -> int:
         print(f"  {name:<42}({epk_len:>4}, {md_len:>5})  = {total:>5} B   "
               f"spec {quoted:>5}   {mark}")
         if total != quoted:
-            bad.append(f"{name}: shape ({epk_len}, {md_len}) totals {total} != §4's {quoted}")
+            bad.append(f"{name}: shape ({epk_len}, {md_len}) totals {total} "
+                       f"!= ERC-WWWW §7's {quoted}")
 
     by_shape: dict[tuple[int, int], list[str]] = {}
     for name, shape in SHAPES.items():
@@ -207,10 +208,11 @@ def main() -> int:
             print(f"  declared collision at {shape}: {' == '.join(sorted(names))}   ok")
         else:
             bad.append(f"UNDECLARED shape collision at {shape}: {', '.join(sorted(names))} -- "
-                       f"record it in §4 and in DECLARED_SHAPE_COLLISIONS, or separate them")
+                       f"record it in ERC-WWWW §7 and in DECLARED_SHAPE_COLLISIONS, or "
+                       f"separate them")
     for pair in DECLARED_SHAPE_COLLISIONS:
         if SHAPES[pair[0]] != SHAPES[pair[1]]:
-            bad.append(f"§4 declares {pair[0]} and {pair[1]} the same shape and they are "
+            bad.append(f"ERC-WWWW §7 declares {pair[0]} and {pair[1]} the same shape and they are "
                        f"{SHAPES[pair[0]]} and {SHAPES[pair[1]]}")
 
     print("\ndelegation components compared -- (len / 32), one per 32-byte component")
@@ -220,7 +222,8 @@ def main() -> int:
         if derived != quoted:
             bad.append(f"{name}: derived {derived} components != quoted {quoted}")
 
-    print("\nregistry entries: ERC-8441's meta-address (§3.1) and schemeId 5's list (§2.3)")
+    print("\nregistry entries: ERC-8441's meta-address (ERC-KKKK §3) and schemeId 5's list "
+          "(ERC-WWWW §3)")
     for name, (derived, quoted) in META.items():
         mark = "ok" if derived == quoted else "MISMATCH"
         print(f"  {name:<28}{derived:>6} B   spec {quoted:>6}   {mark}")
@@ -261,7 +264,8 @@ def main() -> int:
         for b in bad:
             print("  " + b)
         return 1
-    print("OK: every figure listed above re-derives from FIPS 203 and from §4's wire rules.\n"
+    print("OK: every figure listed above re-derives from FIPS 203 and from ERC-WWWW §7's wire "
+          "rules.\n"
           "    Coverage is what this file enumerates and no more -- it does NOT sweep the "
           "documents for\n    byte figures it has not been told about. A figure nobody adds "
           "here is a figure nobody checks.")

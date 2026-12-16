@@ -1,15 +1,15 @@
 //! schemeId 5: a pairwise stealth-address channel. A sender and a recipient who already share
 //! a 32-byte channel key pay each other with one-byte memos.
 //!
-//! Specification: `spec/ERC-WWWW-schemeid5.md`. §1 gives the offset and the view tag, §2 the
-//! channel, §3 the schemeId 3 profile that opens channels, §4 the wire format.
-//! `spec/ARCHITECTURE.md` describes the split this crate follows.
+//! Specification: three documents, one per module. `spec/ARCHITECTURE.md` describes the split.
 //!
-//! | module | in `spec/ARCHITECTURE.md` | what it holds |
-//! |---|---|---|
-//! | [`pairwise`] | the core (C) | stream secrets, the sender's counter, the scanner's window, role tags |
-//! | [`sap`] | the SAP usage profile, schemeId 5 | §1, the registry entry (§2.3), memos, the sender's and scanner's channels, the spend key |
-//! | [`scheme3`] | a key-source profile (B) | ERC-8441's keys, combiner, payment and match, and the channel key (§3) |
+//! | module | specified by | in `spec/ARCHITECTURE.md` | what it holds |
+//! |---|---|---|---|
+//! | [`pairwise`] | ERC-PPPP, `spec/ERC-PPPP-pairwise-channels.md` | the core (C) | stream secrets, the sender's counter, the scanner's window, role tags |
+//! | [`sap`] | ERC-WWWW, `spec/ERC-WWWW-schemeid5.md` | the SAP usage profile, schemeId 5 | the offset and view tag (§1), the registry entry (§3), memos, the sender's and scanner's channels, the spend key |
+//! | [`scheme3`] | ERC-KKKK, `spec/ERC-KKKK-erc8441-channel-keys.md` | a key-source profile (B) | ERC-8441's keys, combiner, payment and match, and the channel key |
+//!
+//! A bare section number in a module is its own document's.
 //!
 //! A key source hands the channel a key and the recipient's spending point:
 //! [`sap::SenderChannel::new`] on the sender's side, [`sap::ScannerChannels::open`] on the
@@ -18,11 +18,11 @@
 //!
 //! | | opening | later payments | account |
 //! |---|---|---|---|
-//! | schemeId 3 profile | a schemeId 3 payment, 1 602 B, unchanged | **1 B** memo, the view tag | plain EOA |
+//! | ERC-KKKK's schemeId 3 key source | a schemeId 3 payment, 1 602 B, unchanged | **1 B** memo, the view tag | plain EOA |
 //!
 //! # Role separation
 //!
-//! §2.6 requires that a scanner's channel state cannot hold a channel opened as a sender: the
+//! ERC-PPPP §7 requires that a scanner's channel state cannot hold a channel opened as a sender: the
 //! channel key is symmetric, so a sender's own memos match its own derivation, and a shared
 //! list reports the counterparty's funds as the user's own. [`sap::SenderChannel`] and
 //! [`sap::ScannerChannel`] are different types with no conversion between them, and the

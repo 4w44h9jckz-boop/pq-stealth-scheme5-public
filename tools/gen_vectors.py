@@ -55,7 +55,12 @@ EK_SOURCE = (f"dk[{EK_IN_DK.start}:{EK_IN_DK.stop}] per FIPS 203's expanded key 
 # The plan groups this generator builds, in emission order. Every invocation builds all of
 # them: there is no partial run, which is what lets the manifest be REPLACED rather than
 # merged below. `main` compares this set with the plan directly.
-GROUPS = ("1", "2")
+#
+# One group per file, and each file belongs to one document: Section1 and Section2 to ERC-WWWW
+# (schemeId 5 payments), Section3 to ERC-PPPP (the channel) and Section4 to ERC-KKKK (the
+# schemeId 3 key source). The V5 ids are shared across the last three, so an id names one row
+# whichever file it ships in.
+GROUPS = ("1", "2", "3", "4")
 
 GROUP = re.compile(r"^## (?:\d+[a-z]?)\.\s*Section([\d.]+)")
 ROW = re.compile(r"^\|\s*(V\d+-\d+[a-z]?)\s*\|")
@@ -82,12 +87,14 @@ def claim_cell(line: str) -> str:
     cells = CODE_SPAN.sub("", line).split("|")
     return cells[2].strip() if len(cells) > 2 else ""
 
-# Read off Sections 2.2 and 3.2 rather than remembered: a remembered separator that appears
-# nowhere in the specification would derive every V5 row under the wrong constant.
+# Read off ERC-WWWW Section 2 and ERC-KKKK Section 4 rather than remembered: a remembered
+# separator that appears nowhere in the specification would derive every V5 row under the
+# wrong constant.
 DS_CHANNEL = b"pq-stealth/pairwise/v1"
 DS_PAYMENT = b"pq-stealth/pairwise-payment/v1"
 COUNTER_BYTES = 16
-# ERC-8441's schemeId 3 separator: the opening's payment secret (Section 3.2), V5-13 to V5-16.
+# ERC-8441's schemeId 3 separator: the opening's payment secret (ERC-KKKK Section 4), V5-13 to
+# V5-16.
 DS_HYBRID_ERC8441 = b"pq-stealth/hybrid-payment/v1"
 # WHY A ROW IS `provisional`, in one place because it was in three and they drifted.
 #
@@ -97,9 +104,9 @@ DS_HYBRID_ERC8441 = b"pq-stealth/hybrid-payment/v1"
 # a blinded re-derivation from this project's prose. Both are inside the project, so the
 # constant is still a proposal -- and saying "no implementation has agreed" would send a
 # reader looking for agreement that exists inside this project.
-# The recipient of V5-14, V5-15 and V5-16, whose KEM key is an ACVP decapsulation case's. ACVP gives
-# that key only expanded, with no (d, z) behind it, so it cannot be a Section 3.1 tracking key;
-# the rows give ss_pq so that an implementation holding seeds can start there.
+# The recipient of V5-14, V5-15 and V5-16, whose KEM key is an ACVP decapsulation case's. ACVP
+# gives that key only expanded, with no (d, z) behind it, so it cannot be an ERC-KKKK Section 3
+# tracking key; the rows give ss_pq so that an implementation holding seeds can start there.
 # Names NIST's file, not a local copy, so a row read on its own says where `dk` is.
 ACVP_DK = "the expanded dk of NIST ACVP ML-KEM-encapDecap-FIPS203, decapsulation tcId {tc}"
 RECIPIENT_EXPANDED = ("V5-10's viewing key with the KEM key of ACVP decapsulation tcId {tc}. "
@@ -139,6 +146,20 @@ def repeated_ids(rows: dict[str, list[tuple[str, str]]]) -> list[str]:
             if n > 1:
                 out.append(f"Section{group} {rid} ({n} times)")
     return out
+
+
+def ids_in_several_sections(rows: dict[str, list[tuple[str, str]]]) -> list[str]:
+    """Ids that the plan lists in more than one section.
+
+    The V5 ids are shared by three files, so one id in two of them would ship two rows under
+    one name, and a reader citing it could be reading either.
+    """
+    where: dict[str, list[str]] = {}
+    for group, items in rows.items():
+        for rid in dict.fromkeys(rid for rid, _cell in items):
+            where.setdefault(rid, []).append(f"Section{group}")
+    return [f"{rid} ({', '.join(groups)})" for rid, groups in sorted(where.items())
+            if len(groups) > 1]
 
 
 def not_a_fixture(cell: str) -> bool:
@@ -230,7 +251,7 @@ def group_1() -> dict[str, dict]:
                 hx(hashlib.sha256(vp.DS_VIEWTAG + ss).digest()[31:]),
             "leading_byte_of_H_ss": hx(base[:1]),
             "note": "an eight-byte tag is what a design that matches on the tag alone "
-                    "needs; here the announced stealthAddress decides (Section 2.5) and the "
+                    "needs; here the announced stealthAddress decides (Section 5) and the "
                     "tag is a one-byte prefilter, as ERC-5564 lays it out. An implementation "
                     "carrying the wider tag matches nothing",
         },
@@ -242,12 +263,12 @@ def u128be(i: int) -> bytes:
 
 def channel_key(ss_ec: bytes, ss_pq: bytes, epk: bytes, ct: bytes, vpk: bytes, ek: bytes,
                 ds: bytes = DS_CHANNEL) -> bytes:
-    """Section 3.2's combiner, under the channel separator unless told otherwise."""
+    """ERC-KKKK Section 4's combiner, under the channel separator unless told otherwise."""
     return hashlib.sha3_256(ds + ss_ec + ss_pq + epk + ct + vpk + ek).digest()
 
 
 def payment_secret(k: bytes, counter: int) -> bytes:
-    """Section 2.2: SHA256(DS_payment || k_pairwise || u128be(counter))."""
+    """ERC-WWWW Section 2: SHA256(DS_payment || k_pairwise || u128be(counter))."""
     return hashlib.sha256(DS_PAYMENT + k + u128be(counter)).digest()
 
 
@@ -260,7 +281,7 @@ def payment(k: bytes, counter: int, spending_pt) -> tuple[bytes, bytes, bytes]:
 
 def window_outcomes(k: bytes, spending_pt, lookahead: int, counters: list[int],
                     lies: frozenset[int] = frozenset()) -> list[str]:
-    """Section 2.5's window, run over memos at `counters`, written from the prose.
+    """ERC-PPPP Section 6's window, run over memos at `counters`, written from the prose.
 
     A scanner keeps the highest matched counter h (0 when the channel opens) and the counters
     it has matched in (h - L, h]. A memo matches at counter c >= 1 if h - L < c <= h + L, c is
@@ -291,19 +312,19 @@ def window_outcomes(k: bytes, spending_pt, lookahead: int, counters: list[int],
 
 
 def address_of_ss(spending_pt, ss: bytes) -> bytes:
-    """Section 1: the address of spending_pk + H(ss)*G."""
+    """ERC-WWWW Section 1: the address of spending_pk + H(ss)*G."""
     return vp.address_of(vp.add(spending_pt, vp.mul(vp.h_of_ss(ss)[1])))
 
 
 def erc8441_payment(ss_ec: bytes, ss_pq: bytes, epk: bytes, ct: bytes, vpk: bytes, ek: bytes,
                     spending_pt) -> tuple[bytes, bytes, bytes]:
-    """Section 3.2: (ss_3, view_tag, address) of ERC-8441's payment from these inputs."""
+    """ERC-KKKK Section 4: (ss_3, view_tag, address) of ERC-8441's payment from these inputs."""
     ss3 = channel_key(ss_ec, ss_pq, epk, ct, vpk, ek, DS_HYBRID_ERC8441)
     return ss3, vp.view_tag(ss3), address_of_ss(spending_pt, ss3)
 
 
 def entry_decision(entry: bytes, base: int) -> tuple[bool, bool]:
-    """Section 2.3, from the prose: (well formed, memos on a channel opened under `base`)."""
+    """ERC-WWWW Section 3, from the prose: (well formed, memos on a channel opened under `base`)."""
     well_formed = (len(entry) > 0
                    and all(a < b for a, b in zip(entry, entry[1:]))
                    and not any(b in (0, 5) for b in entry))
@@ -350,7 +371,8 @@ def group_2(t1: dict) -> dict[str, dict]:
     assert k == channel_key(ss_ec, ss_pq, epk, ct, viewing_pk_ec, ek)
 
     # ----------------------------------------------------------------------------------
-    # V5-01..V5-09 -- the channel (Sections 2 and 4), from V5-12's key. No KEM below this.
+    # V5-01..V5-09 -- the channel and its memos (ERC-PPPP; ERC-WWWW Sections 2 to 7), from V5-12's
+    # key. No KEM below this.
     # ----------------------------------------------------------------------------------
     big = 2**64
     counters = (1, 2, big)
@@ -542,7 +564,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                            "base scheme",
                   "given": {"entries": entries,
                             "base_scheme": 3,
-                            "channel_is": "opened by a schemeId 3 payment (Section 3)"},
+                            "channel_is": "opened by a schemeId 3 payment (ERC-KKKK)"},
                   "expect": {"well_formed": {name: wf for name, (wf, _) in decisions.items()},
                              "memos": {name: memo for name, (_, memo) in decisions.items()}},
                   "wrong": {"note": "sending memos to a recipient whose entry does not list "
@@ -553,7 +575,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                                     "entry is ERC-6538's unregistered"}}
 
     # ----------------------------------------------------------------------------------
-    # V5-10..V5-16 -- the schemeId 3 profile (Section 3).
+    # V5-10..V5-16 -- the schemeId 3 key source (ERC-KKKK).
     # ----------------------------------------------------------------------------------
     v["V5-10"] = {"claim": "the schemeId 3 profile's recipient keys are ERC-8441's, and key "
                            "generation is deterministic in the seed -- the same 128 bytes "
@@ -763,7 +785,7 @@ def group_2(t1: dict) -> dict[str, dict]:
                                     "channel for every schemeId 3 payment anyone publishes. "
                                     "Raising on the mismatch is the other error: announce() is "
                                     "permissionless, so an error path there is a scanner "
-                                    "denial of service (Section 2.8)"}}
+                                    "denial of service (ERC-WWWW Section 8)"}}
 
     v["V5-16"] = {"claim": "a replayed opening opens one channel and reports no second "
                            "payment, and re-delivers the channel to a scanner that missed the "
@@ -800,7 +822,10 @@ def group_2(t1: dict) -> dict[str, dict]:
     return v
 
 
-BUILDERS = {"1": lambda t1: group_1(), "2": group_2}
+# Sections 2 to 4 share one builder. Its rows depend on one another (V5-01 to V5-09 start from
+# V5-12's key), and splitting them would split that dependency across builders. Each group
+# emits only the rows the plan lists under it, and `main` runs each builder once.
+BUILDERS = {"1": lambda t1: group_1(), "2": group_2, "3": group_2, "4": group_2}
 
 
 def canonical(row) -> str:
@@ -873,6 +898,12 @@ def main(argv: list[str]) -> int:
         for line in repeated:
             print(f"  {line}", file=sys.stderr)
         return 1
+    shared = ids_in_several_sections(rows)
+    if shared:
+        print("FAIL: PLAN lists the same id in more than one section:", file=sys.stderr)
+        for line in shared:
+            print(f"  {line}", file=sys.stderr)
+        return 1
     t1 = tier1(root)
 
     # The ML-KEM library's acceptance test, run on EVERY invocation rather than once by hand.
@@ -895,7 +926,7 @@ def main(argv: list[str]) -> int:
         # path V5-15 is emitted through.
         if rejections == 0:
             print("\nFAIL: the vendored ACVP file carries no `modified ciphertext` "
-                  "decapsulation case, so implicit rejection -- the property Section 3.4's "
+                  "decapsulation case, so implicit rejection -- the property ERC-KKKK Section 6's "
                   "opening rule rests on -- has no external witness.",
                   file=sys.stderr)
             return 1
@@ -918,12 +949,17 @@ def main(argv: list[str]) -> int:
     skipped_rows: list[str] = []
     stale: list[str] = []
     print(f"groups: {', '.join("Section" + g for g in GROUPS)}")
+    # Keyed by builder, so a builder shared by several groups runs once.
+    built_by: dict = {}
     for g in GROUPS:
         want = rows.get(g)
         if want is None:
             print(f"  Section{g}: the plan has no group for it", file=sys.stderr)
             return 1
-        built = BUILDERS[g](t1) if g in BUILDERS else {}
+        builder = BUILDERS.get(g)
+        if builder not in built_by:
+            built_by[builder] = builder(t1) if builder else {}
+        built = built_by[builder]
         # `slots` are the rows that are fixtures. Reporting a withdrawn or reserved row as
         # missing would demand a fixture for a requirement that no longer exists; emitting
         # one would resurrect it.

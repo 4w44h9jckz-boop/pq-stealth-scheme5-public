@@ -54,7 +54,7 @@ fn address_of_key(key: &SpendKey) -> [u8; 20] {
 
 #[test]
 fn a_channel_from_any_shared_key_carries_memos_from_counter_1() {
-    // No profile: the two sides already share a key (§2.1).
+    // No key source: the two sides already share a key (ERC-PPPP §3).
     let spending = pqsa_ec::public_point(&[0x11; 32]).unwrap();
     let k = [0x5c; 32];
     let mut sender = SenderChannel::new(Zeroizing::new(k), spending);
@@ -217,7 +217,7 @@ fn the_opening_is_an_unchanged_schemeid3_payment() {
     assert_eq!(epk_ct.len(), scheme3::EPHEMERAL_PUB_KEY_BYTES);
     assert_eq!(tag.len(), 1);
 
-    // The scanner reports it as counter 0, spendable with the same §1 formula.
+    // The scanner reports it as counter 0, spendable with the same ERC-WWWW §1 formula.
     let mut book = ScannerChannels::default();
     let base = scheme3::admit(&mut book, &scanner, &opening).unwrap();
     assert_eq!(base.counter, 0);
@@ -573,7 +573,7 @@ fn a_retired_channel_resumes_without_rescanning_openings() {
 
 #[test]
 fn a_counter_whose_offset_fails_is_skipped_by_the_sender() {
-    // No findable counter fails §1's range check, so the skip is exercised on its own: the
+    // No findable counter fails ERC-WWWW §1's range check, so the skip is exercised on its own: the
     // sender's loop only advances `next` past such a counter, and the scanner's window derives
     // tags without the offset. What is checkable is that counters are consumed one at a time.
     let (_, _, _, _, mut ch) = fixture();
