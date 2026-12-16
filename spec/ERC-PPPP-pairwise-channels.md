@@ -23,7 +23,8 @@ A key-source profile specifies how both parties obtain the key from one message,
 A usage profile specifies what each secret is used for and how a message is recognised.
 This ERC states what each kind of profile has to guarantee.
 [ERC-KKKK](./eip-KKKK.md) specifies a key-source profile for [ERC-8441](./eip-8441.md)'s `schemeId` 3,
-and [ERC-WWWW](./eip-WWWW.md) a usage profile, [ERC-5564](./eip-5564.md)'s `schemeId` 5, for stealth payments.
+[ERC-WWWW](./eip-WWWW.md) a usage profile, [ERC-5564](./eip-5564.md)'s `schemeId` 5, for stealth payments,
+and [ERC-NNNN](./eip-NNNN.md) a usage profile for encrypted notes.
 
 ## Motivation
 
@@ -108,6 +109,10 @@ A profile MUST satisfy the following:
    and how the responder authenticates what it obtains (Section 9).
 7. **Strength.** A profile MUST state against which adversaries `k_pairwise` stays secret.
    A channel is no stronger than its opening.
+8. **Authentication.** A profile MUST state what the opening tells each party about the other:
+   whether the initiator knows that only the responder, or holders of keys the responder delegated, can derive `k_pairwise`,
+   and whether the responder learns anything about the initiator, such as a key.
+   A usage profile whose stream runs from the responder to the initiator needs this to know what it must obtain by other means (Section 8, item 7).
 
 One opening opens at most one channel.
 A profile for openings announced under an ERC-5564 `schemeId` `b` MUST NOT be applied to announcements under any other `schemeId`.
@@ -242,7 +247,8 @@ A usage profile specifies, for each of its streams:
 7. **Other inputs.** What it needs beyond `k_pairwise`, such as a spending key, and where it obtains it.
 8. **Duplicates.** How a scanner recognises a message delivered more than once.
 
-ERC-WWWW specifies the usage profile of ERC-5564 `schemeId` 5, stealth payments.
+ERC-WWWW specifies the usage profile of ERC-5564 `schemeId` 5, stealth payments,
+and ERC-NNNN the usage profile of encrypted notes.
 
 ### 9. Delivery
 

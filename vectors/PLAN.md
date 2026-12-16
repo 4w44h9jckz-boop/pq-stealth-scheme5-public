@@ -1,4 +1,4 @@
-# Conformance vector plan — pairwise channels, schemeId 5 payments and the schemeId 3 key source
+# Conformance vector plan — pairwise channels, schemeId 5 payments, the schemeId 3 key source and encrypted notes
 
 ## 1. Each test vector is explainable
 
@@ -26,6 +26,7 @@ true` and a `provisional_because`.
 | tier | covers | oracle | who generates it |
 |---|---|---|---|
 | 1 | ML-KEM-1024 itself | **FIPS 203 / NIST ACVP** | nobody — vendored at a pinned commit |
+| 1 | AES-256-GCM-SIV itself | **RFC 8452 Appendix C**, all 26 AEAD_AES_256_GCM_SIV vectors | nobody — vendored with the RFC text's sha256 |
 | 2 | **everything below** | the specification text | a standalone generator, no project code |
 
 ### One recipient, three KEM keys
@@ -37,7 +38,9 @@ generator runs no KEM, so the rows use three keys:
   meta-address carries NIST's `ek`. It is not ERC-8441's V3-09 recipient.
 - **V5-12's channel key** comes from an ACVP encapsulation case (`ek`, `m`, `ct`, `ss_pq`) and
   a fixed `esk`. The channel and memo rows V5-01 to V5-08 start from that key and V5-10's
-  `spending_pk`, so they pin the channel and its memos without any KEM.
+  `spending_pk`, so they pin the channel and its memos without any KEM. The reply rows
+  V5-17 to V5-19 and the note rows VN-01 to VN-07 start from the same key, with an
+  initiator's reply key `reply_sk = 0x61…61`.
 - **V5-14, V5-15 and V5-16** take an ACVP decapsulation case, whose `dk` exists only in
   expanded form, as the recipient's KEM key, and give `ss_pq` for an implementation that holds
   keys as `(d, z)` seeds.
@@ -61,8 +64,8 @@ V1-07's note differs, because it cites this document's sections.
 
 ## 3. Section2 — schemeId 5 payments (ERC-WWWW)
 
-ERC-WWWW Sections 2 to 7: memos, their stealth keys and wire shape, the address as the deciding
-test, and the discovery entry. ERC-8441's own rows (its key generation, meta-address decoding,
+ERC-WWWW Sections 2 to 9: memos, their stealth keys and wire shape, the address as the deciding
+test, the discovery entry, and the reply stream. ERC-8441's own rows (its key generation, meta-address decoding,
 encapsulation key check and announcement parsing) are ERC-8441's vectors and are not repeated.
 
 | id | claim | given | expect | wrong |
@@ -74,6 +77,9 @@ encapsulation key check and announcement parsing) are ERC-8441's vectors and are
 | V5-06 | the view tag is `metadata[0]`, and later bytes are ignored | a memo's `metadata` = the tag alone, then the tag and ERC-5564's 56-byte native-token block | both parse, to the same tag | requiring `metadata` to be exactly one byte, which skips every sender following ERC-5564's token-metadata recommendation |
 | V5-08 | the announced `stealthAddress` decides a memo | V5-12's channel at `h = 0`; the memo at counter 1, then with another address | match; skip, and `h` stays 0 | matching memos on the one-byte tag, which foreign memos carry 1 time in 256 per counter tried |
 | V5-09 | the schemeId 5 registry entry is a non-empty, strictly increasing list of one-byte base `schemeId`s, none 0 or 5; a sender sends memos on a channel only if the entry lists its base scheme | entries `03`, `0103`, `01`, empty, `00`, `0303`, `0301`, `0305`, for a channel opened under schemeId 3 | memos, memos, no memos, then no memos for the empty and the four malformed entries | sending memos to a recipient that does not list the base scheme, whose scanner opened no channel; or reading a malformed entry leniently |
+| V5-17 | a reply memo is a memo on the stream `"pq-stealth/pairwise-payment-reply/v1"` paying the initiator's `reply_pk`, and its stealth key is `(reply_sk + H(ss_i)) mod n` | V5-12's key and `reply_sk = 0x61…61`, counters 1 to 3 | three reply memos and their secrets; the stealth key at counter 1 | the payment stream's label, or the responder's `spending_pk`: each an address the initiator never derives |
+| V5-18 | the payment and reply streams are separate: the initiator's reply window matches reply memos only, and the responder's payment window payment memos only | both windows at `h = 0`; a reply memo, a payment memo, and `reply_pk` paid under the payment label, each at counter 1 | initiator: match 1, skip, skip. Responder: skip, match 1, skip | one label for both directions, which gives two payments one secret; or scanning the reply key under the payment label |
+| V5-19 | a responder sends reply memos only once it has matched a reply-key note, and never on a channel whose reply-key notes carried different keys | reply keys matched in order: none; A; A, A; A, B; A, B, A | none, A, A, none, none | the latest key wins, which lets another holder of the channel key redirect replies; or the first key wins, which ignores the conflict |
 
 ## 4. Section3 — pairwise channels (ERC-PPPP)
 
@@ -105,15 +111,32 @@ openings.
 | V5-15 | a view-tag mismatch is a skip that opens nothing, and decapsulation does not fail | ACVP decapsulation tcId 97, `modified ciphertext`, as the recipient's KEM key; an opening with the derived address and a wrong tag | 32 bytes and no error; skip, nothing opened; match and open after correcting only the tag | opening a channel because decapsulation succeeded, which keeps a channel for every schemeId 3 payment anyone publishes |
 | V5-16 | a replayed opening opens one channel and reports no second payment, and re-delivers the channel to a scanner that missed it | V5-14's opening and its memo at counter 1, in two orders: opening, memo, opening; then memo, opening, memo | match 0, match 1, skip; one channel, `h = 1`. Then skip, match 0, match 1 | opening the channel again, which rewinds `h` or reports counter 0 twice; or refusing a replay outright, which leaves a scanner that missed the opening without its channel |
 
-## 6. Deliverables, in order
+## 6. Section5 — encrypted notes (ERC-NNNN)
+
+ERC-NNNN Sections 2 to 7: the note streams, the note key and tag, the note, the scanner's match
+test, and the reply-key note. Every row starts from V5-12's key; the AEAD is
+`tools/gcmsiv.py`, checked against the tier-1 RFC 8452 file.
+
+| id | claim | given | expect | wrong |
+|---|---|---|---|---|
+| VN-01 | `s = SHA256(label ‖ k_pairwise ‖ u128be(i))` under each note label, `note_key = SHA256("pq-stealth/note-key/v1" ‖ s)`, `note_tag = SHA256("pq-stealth/note-tag/v1" ‖ s)[0..8]` | V5-12's key, both note streams, counters 1 and 2 | `s`, `note_key` and `note_tag` for each | the payment stream's secret; a tag cut from the key; `s` as the key |
+| VN-02 | a note is `note_tag ‖ Seal(note_key, 0^12, type ‖ body, "")` under AEAD_AES_256_GCM_SIV | forward stream, counter 1, type `01`, body `"invoice 42"` | the key, tag, RFC 8452's intermediate keys and tag, and the 35-byte note | the counter as the nonce; the note tag as associated data; the type outside the ciphertext: each fails `Open` at a conforming scanner |
+| VN-03 | a reply-key note is type `02` with the 33-byte compressed `reply_pk`, on the forward stream, and the responder takes the key from it | forward stream, counter 2, V5-17's `reply_pk`, after VN-02's note | the 58-byte note; the responder reads VN-02's data and then the reply key | an uncompressed 65-byte key, from which no key is taken |
+| VN-04 | notes use the channel's window: any order inside it, a replay matches once, a note past `h + SCAN_LOOKAHEAD` waits | forward stream at `h = 0`, notes sent at counters 2, 1, 1, 23, 22, 23 | match 2, match 1, skip, skip, match 22, match 23 | trying only counters above `h`; matching a replay twice |
+| VN-05 | the AEAD decides: a note whose tag matches and whose `Open` fails is a skip that records nothing | VN-02's note with a ciphertext byte flipped, an AEAD-tag byte flipped, one byte short, a zero ciphertext; then VN-02's note | four skips, then match 1 | accepting on the 8-byte note tag; recording the counter on a tag match |
+| VN-06 | each direction has its own stream: a note on one never matches the other's window | one body at counter 1 on both streams | each window: the other party's note matches at 1, its own is a skip | one label for both directions, which makes the two parties' notes byte-identical |
+| VN-07 | a note under 25 bytes is a skip; an unknown or reserved type is matched and not acted on; a reply-key note carries no key if its body is not a valid compressed point or it is on the reply stream | 24 bytes; types `00` and `07`; type `02` with an off-curve and a 32-byte body; type `02` with a valid key on the reply stream | skip; then matches at 1 to 4 with no reply key; the reply-stream note matched with no reply key | raising on a short note; leaving an unknown type's counter in the window; taking a key from a malformed body or from the responder |
+
+## 7. Deliverables, in order
 
 1. `tools/gen_vectors.py`: standalone, Python standard library only, with its arithmetic in
-   `tools/vecprim.py`. It imports nothing from the implementation in `crates/`, and emits one
-   JSON file per section plus a manifest with a sha256 per file.
+   `tools/vecprim.py` and its AEAD in `tools/gcmsiv.py`. It imports nothing from the
+   implementation in `crates/`, and emits one JSON file per section plus a manifest with a
+   sha256 per file.
 2. `vectors/*.json`: the sets above, committed.
 3. `crates/channel/src/spec_vectors.rs`: runs every row through the reference implementation.
 
-## 7. What no fixture can check
+## 8. What no fixture can check
 
 | | why a fixture cannot reach it |
 |---|---|
@@ -122,3 +145,4 @@ openings.
 | sender randomness and counter non-reuse | properties of a sequence of calls |
 | the master-recovery hazard | an assertion about what an implementation must not disclose |
 | recovery with a wider window | a choice of the recovering scanner; the reference tests it as a unit |
+| what a repeated note counter reveals (ERC-NNNN Section 8, item 4) | a property of two notes under one key; the reference's sender takes each counter once, unit-tested |

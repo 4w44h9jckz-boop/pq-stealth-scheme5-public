@@ -204,6 +204,12 @@ The same `epk || ct` gives the same key.
 6. **Availability.** `epk || ct` is in the announcement's calldata and in the `Announcement` event,
 which stay retrievable for as long as the chain's history is.
 7. **Strength.** `k_pairwise` stays secret as long as either ML-KEM-1024 or secp256k1 ECDH does (Security Considerations).
+8. **Authentication.** The opening authenticates the responder to the initiator, and nothing about the initiator to the responder.
+   The initiator encapsulated to the responder's registered keys,
+   so only the responder, or a holder of its tracking key, can derive `k_pairwise`.
+   The responder learns only that the opening's sender holds `k_pairwise`: no key, account or registration of the initiator's.
+   A usage profile that pays the initiator needs the initiator's key delivered under the channel,
+   as [ERC-WWWW](./eip-WWWW.md)'s reply stream does with an [ERC-NNNN](./eip-NNNN.md) reply-key note.
 
 ## Rationale
 

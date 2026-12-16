@@ -30,7 +30,9 @@ use pqsa_kem::{Kem, MlKem1024};
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 
-use crate::sap::{Master, Match, ScannerChannels, SenderChannel, stealth_address_of, view_tag_of};
+use crate::sap::{
+    Master, Match, ScannerChannels, SenderChannel, Stream, stealth_address_of, view_tag_of,
+};
 
 /// The base scheme this profile opens channels from: ERC-8441's `schemeId`.
 pub const SCHEME_ID: u64 = 3;
@@ -525,6 +527,7 @@ pub(crate) fn match_secrets(
         stealth_address,
         shared_secret: ss_3,
         counter: 0,
+        stream: Stream::Payment,
         channel_key,
     })
 }

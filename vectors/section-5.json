@@ -1,0 +1,331 @@
+{
+  "section": "Section5",
+  "vectors": {
+    "VN-01": {
+      "claim": "s = SHA256(label || k_pairwise || u128be(i)) under each note stream's label, note_key = SHA256(\"pq-stealth/note-key/v1\" || s) and note_tag = SHA256(\"pq-stealth/note-tag/v1\" || s)[0..8]",
+      "given": {
+        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
+        "k_pairwise_from": "ERC-KKKK V5-12",
+        "labels": {
+          "forward": "pq-stealth/pairwise-note/v1",
+          "reply": "pq-stealth/pairwise-note-reply/v1"
+        },
+        "counters": [
+          1,
+          2
+        ]
+      },
+      "expect": {
+        "by_stream_and_counter": {
+          "forward": {
+            "1": {
+              "s": "161b8ccec5edf8a25d1e09247b64beec4fcc3114f0a5f6b8249bae21c34380cc",
+              "note_key": "f891e486b0a1c7f0cbb213f47088f356a30921c62777866ee1af141e30cce1ef",
+              "note_tag": "d2b547e557af35e7"
+            },
+            "2": {
+              "s": "4a5f62291e59e8a889c5db1ce4ded812c29f6c9c100b28fabb1a3af30a836e92",
+              "note_key": "47ed6019c70aae623177e20654eb33b263a986eb17594cc4e226719ef3d64fa7",
+              "note_tag": "e8d6ba0395786fcd"
+            }
+          },
+          "reply": {
+            "1": {
+              "s": "52f0b3cdb944d9d01a74dc5aa6e7c17bbca5d59c2b236f60f1ab7cc657d79738",
+              "note_key": "491d5413ea17c5bb4031379e021c08d37da529922b974694539e6e7b0bdcb835",
+              "note_tag": "1e0b172a5f6524d7"
+            },
+            "2": {
+              "s": "232c6b7e3e83944095679ce3233a90aa0cd68761d4efb84e83bedcdd37fb9109",
+              "note_key": "f79bffc1044f5e368a05aef77fafbfcedad5dcecd4f826cf612e58cb5a43f2cf",
+              "note_tag": "51f217e038189233"
+            }
+          }
+        }
+      },
+      "wrong": {
+        "payment_label_secret_at_counter_1": "2bd6df09e08c918174c6bc74c14efc3f617257a5e86b0a633cb877452b58d3dc",
+        "note_tag_cut_from_note_key": "f891e486b0a1c7f0",
+        "s_as_note_key": "161b8ccec5edf8a25d1e09247b64beec4fcc3114f0a5f6b8249bae21c34380cc",
+        "note": "the payment stream's secret, which a note would then share with the memo at the same counter; a tag cut from the key, which publishes 64 bits of it; or s used as the key directly, which leaves no separation between the tag's hash and the key"
+      }
+    },
+    "VN-02": {
+      "claim": "a note is note_tag || Seal(note_key, 0^12, type || body, \"\") under AEAD_AES_256_GCM_SIV: the nonce twelve zero bytes, the associated data empty, and the type inside the ciphertext",
+      "given": {
+        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
+        "stream": "forward",
+        "counter": 1,
+        "type": "01",
+        "body": "696e766f696365203432",
+        "body_ascii": "invoice 42"
+      },
+      "expect": {
+        "s": "161b8ccec5edf8a25d1e09247b64beec4fcc3114f0a5f6b8249bae21c34380cc",
+        "note_key": "f891e486b0a1c7f0cbb213f47088f356a30921c62777866ee1af141e30cce1ef",
+        "note_tag": "d2b547e557af35e7",
+        "plaintext": "01696e766f696365203432",
+        "rfc8452_intermediates": {
+          "message_authentication_key": "c2ed3272dd83dcf7b1d5b603e6d9c0ab",
+          "message_encryption_key": "b4edfdad528e007411ff17a62fd52003016452ff123212a219508250553c12e3",
+          "tag": "91121b0bf4321ec5adf15a088a902ca9"
+        },
+        "note": "d2b547e557af35e7c4e7e536a40b886301984791121b0bf4321ec5adf15a088a902ca9",
+        "note_bytes": 35
+      },
+      "wrong": {
+        "counter_as_nonce": "d2b547e557af35e7db916fbd857dc86a3eacc3763f2fc0ea356b5d509ff7d4d4b9f2ef",
+        "note_tag_as_associated_data": "d2b547e557af35e772bf6afa81aa70add686d1ab595ce3546bd355ae9cbeac340936a5",
+        "type_outside_the_ciphertext": "d2b547e557af35e7014c2488eed22228ed575aced54cdc7a34f59e9f7253b3a2a09a7a",
+        "note": "each carries the right note tag and fails Open at a conforming scanner, so the note is lost without an error; and a type in the clear tells observers what a note is"
+      }
+    },
+    "VN-03": {
+      "claim": "a reply-key note is type 02 with the 33-byte compressed reply_pk as its body, on the forward stream, and the responder takes reply_pk from it",
+      "given": {
+        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
+        "stream": "forward",
+        "counter": 2,
+        "type": "02",
+        "reply_pk": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
+        "reply_pk_is": "ERC-WWWW V5-17's",
+        "sent_after": "VN-02's data note, at counter 1"
+      },
+      "expect": {
+        "note_tag": "e8d6ba0395786fcd",
+        "note": "e8d6ba0395786fcd685bdb094582488938e5b85aa28a999a51c73df1741f6dae997d70ef349dc96b619087736766a9225a7c3e24aa34a6075a37",
+        "note_bytes": 58,
+        "responder_reads": [
+          {
+            "outcome": "match at counter 1",
+            "type": "01",
+            "body": "696e766f696365203432",
+            "type_known": true,
+            "reply_key": null
+          },
+          {
+            "outcome": "match at counter 2",
+            "type": "02",
+            "body": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
+            "type_known": true,
+            "reply_key": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02"
+          }
+        ],
+        "reply_memos_pay": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02"
+      },
+      "wrong": {
+        "uncompressed_key_body": "e8d6ba0395786fcd6405cfe4b04c49f63a746f112aeabc2aed6ab979e1e7966ae7dd1628cd47ba6b6ab4d911b57e6b01b4c71abd8ca09758d1e7da513d87ee87ca3074b1aa12dde4eeb23aee441844784b66a6520ec2630c667e",
+        "note": "a 65-byte uncompressed key, which a conforming responder matches and takes no key from, so no reply memo is ever sent"
+      }
+    },
+    "VN-04": {
+      "claim": "notes use the channel's window: any order inside it, a replay matches once, and a note past h + SCAN_LOOKAHEAD waits until the window reaches it",
+      "given": {
+        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
+        "stream": "forward",
+        "SCAN_LOOKAHEAD": 20,
+        "state": "just opened, h = 0",
+        "notes_in_order": [
+          {
+            "sent_at_counter": 2,
+            "note": "e8d6ba0395786fcd2eed397ae45676cd4ff5f26bef2f9b73d4c8e1f8ad5587"
+          },
+          {
+            "sent_at_counter": 1,
+            "note": "d2b547e557af35e7755186980e29704f72b73bfb80ce33dfee35863094697b"
+          },
+          {
+            "sent_at_counter": 1,
+            "note": "d2b547e557af35e7755186980e29704f72b73bfb80ce33dfee35863094697b"
+          },
+          {
+            "sent_at_counter": 23,
+            "note": "0803930c9ab1d326cc5b78bcba4013c34ffd2f25a6b07184a0deb7170ff59ef5"
+          },
+          {
+            "sent_at_counter": 22,
+            "note": "c9a87f471b988f463014d0995403f9b436a35c8e6d425ca6bef37b7d92893242"
+          },
+          {
+            "sent_at_counter": 23,
+            "note": "0803930c9ab1d326cc5b78bcba4013c34ffd2f25a6b07184a0deb7170ff59ef5"
+          }
+        ],
+        "bodies_are": "type 01, \"note <counter>\" in ASCII"
+      },
+      "expect": {
+        "outcomes": [
+          "match at counter 2",
+          "match at counter 1",
+          "skip",
+          "skip",
+          "match at counter 22",
+          "match at counter 23"
+        ],
+        "why": [
+          "inside (0, 20]",
+          "below h = 2, unmatched",
+          "a replay of a matched counter",
+          "23 > 2 + 20",
+          "inside (2, 22]",
+          "now inside (22, 42]"
+        ]
+      },
+      "wrong": {
+        "note": "trying only counters above h, which loses a note delivered out of order; or matching a replayed note again, which reports one message twice"
+      }
+    },
+    "VN-05": {
+      "claim": "the AEAD decides: a note whose note tag matches and whose Open fails is a skip, and its counter is not recorded",
+      "given": {
+        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
+        "stream": "forward",
+        "state": "just opened, h = 0",
+        "notes_in_order": [
+          {
+            "name": "ciphertext_byte_flipped",
+            "note": "d2b547e557af35e7c5e7e536a40b886301984791121b0bf4321ec5adf15a088a902ca9"
+          },
+          {
+            "name": "aead_tag_byte_flipped",
+            "note": "d2b547e557af35e7c4e7e536a40b886301984791121b0bf4321ec5adf15a088a902ca8"
+          },
+          {
+            "name": "one_byte_short",
+            "note": "d2b547e557af35e7c4e7e536a40b886301984791121b0bf4321ec5adf15a088a902c"
+          },
+          {
+            "name": "tag_with_zero_ciphertext",
+            "note": "d2b547e557af35e7000000000000000000000000000000000000000000000000000000"
+          },
+          {
+            "name": "genuine",
+            "note": "d2b547e557af35e7c4e7e536a40b886301984791121b0bf4321ec5adf15a088a902ca9"
+          }
+        ],
+        "genuine_is": "VN-02's note; each altered note carries its tag"
+      },
+      "expect": {
+        "outcomes": {
+          "ciphertext_byte_flipped": "skip",
+          "aead_tag_byte_flipped": "skip",
+          "one_byte_short": "skip",
+          "tag_with_zero_ciphertext": "skip",
+          "genuine": "match at counter 1"
+        }
+      },
+      "wrong": {
+        "note": "accepting on the 8-byte note tag, which reports four notes the channel's other party never sent; or recording the counter on a tag match, which turns the genuine note that follows into a skip"
+      }
+    },
+    "VN-06": {
+      "claim": "each direction has its own stream: a note on one never matches the other's window",
+      "given": {
+        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
+        "counter": 1,
+        "type": "01",
+        "body": "73616d6520626f6479",
+        "initiator_note": "d2b547e557af35e7b35ece44158e8b0fb9acfbce3eacdb045f61bb835fcbaaecbd2b",
+        "responder_note": "1e0b172a5f6524d770b14c7932ab2916fe3150077252fdb2005415c9d0443cd6559e",
+        "state": "both windows just opened, h = 0"
+      },
+      "expect": {
+        "responder_forward_window": {
+          "responder_note": "skip",
+          "initiator_note": "match at counter 1"
+        },
+        "initiator_reply_window": {
+          "initiator_note": "skip",
+          "responder_note": "match at counter 1"
+        }
+      },
+      "wrong": {
+        "one_label_responder_note": "d2b547e557af35e7b35ece44158e8b0fb9acfbce3eacdb045f61bb835fcbaaecbd2b",
+        "note": "one label for both directions: the responder's note at counter 1 is then byte-identical to the initiator's, since both use one key and the fixed nonce, and each party's own notes match its own window"
+      }
+    },
+    "VN-07": {
+      "claim": "a note shorter than 25 bytes is a skip; an unknown or reserved type is matched and not acted on; and a reply-key note carries no key if its body is not a valid compressed point or it is on the reply stream",
+      "given": {
+        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
+        "state": "both windows just opened, h = 0",
+        "forward_notes_in_order": [
+          {
+            "name": "24_bytes",
+            "note": "d2b547e557af35e74d2c5522ddd18fafa76c9b8ca1333de2"
+          },
+          {
+            "name": "type_00",
+            "note": "d2b547e557af35e74d2c5522ddd18fafa76c9b8ca1333de2bc"
+          },
+          {
+            "name": "type_07",
+            "note": "e8d6ba0395786fcd470fdffbb60de970104a04658cdf87566adf78ffbd13"
+          },
+          {
+            "name": "reply_key_off_curve",
+            "note": "21e0dc36f852b22430de9f369caedc73df10b80404c2bdd700d74ee6160b39ac9e989f4a7501bf4ea0eeb29666da8a80ebca5364e725728be19e"
+          },
+          {
+            "name": "reply_key_32_bytes",
+            "note": "b57885d52c5d08740c7a137016d4285d47a2f8fdd855d6e904ffa9ed9001af52c34d71aa665bec7d4c603f40720d1ec61d354abf8f2d39a308"
+          }
+        ],
+        "reply_stream_note": "1e0b172a5f6524d74312484f4bbefa7b980185106ba957ac7cc1444b4cda19af7adbf17dabf55d7b32a5b9618edcb82980b6cee73e645aff07f5",
+        "reply_stream_note_is": "type 02 carrying V5-17's reply_pk, sent by the responder",
+        "known_types": [
+          "01",
+          "02"
+        ]
+      },
+      "expect": {
+        "forward_window": {
+          "24_bytes": {
+            "outcome": "skip"
+          },
+          "type_00": {
+            "outcome": "match at counter 1",
+            "type": "00",
+            "body": "",
+            "type_known": false,
+            "reply_key": null
+          },
+          "type_07": {
+            "outcome": "match at counter 2",
+            "type": "07",
+            "body": "6c61746572",
+            "type_known": false,
+            "reply_key": null
+          },
+          "reply_key_off_curve": {
+            "outcome": "match at counter 3",
+            "type": "02",
+            "body": "02ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "type_known": true,
+            "reply_key": null
+          },
+          "reply_key_32_bytes": {
+            "outcome": "match at counter 4",
+            "type": "02",
+            "body": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f",
+            "type_known": true,
+            "reply_key": null
+          }
+        },
+        "reply_window": {
+          "reply_stream_note": {
+            "outcome": "match at counter 1",
+            "type": "02",
+            "body": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
+            "type_known": true,
+            "reply_key": null
+          }
+        },
+        "fields_are": "type_known: whether the type is one this ERC defines for acting on (01 or 02); reply_key: the key the note carries, or null"
+      },
+      "wrong": {
+        "note": "raising on a short note, which anyone can deliver; refusing to record an unknown type's counter, which leaves it in the window to be matched again; or taking a reply key from a malformed body or from the responder"
+      }
+    }
+  }
+}

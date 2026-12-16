@@ -1,9 +1,11 @@
 //! Unit tests. The conformance vectors run in `spec_vectors.rs`.
 
+use super::notes::*;
 use super::pairwise::*;
 use super::sap::*;
 use super::scheme3::{self, MetaAddress, Opening, Scanner};
-use pqsa_core::Error;
+use pqsa_core::{Bytes32, Error};
+use pqsa_ec::CompressedPoint;
 use pqsa_kem::{Kem, MlKem1024};
 use zeroize::Zeroizing;
 
@@ -560,7 +562,7 @@ fn opening_wire_shapes_and_skips() {
 fn a_retired_channel_resumes_without_rescanning_openings() {
     let (_, _, _, mut ch, mut book) = opened();
     let key = *book.iter().next().unwrap().key();
-    let retired = book.retire(&key).unwrap();
+    let retired = book.retire(Stream::Payment, &key).unwrap();
     let saved = retired.to_bytes();
     let memo = ch.pay().unwrap();
     assert!(
@@ -612,4 +614,377 @@ fn persisted_records_keep_their_bytes() {
         hex::encode(&*book.iter().next().unwrap().to_bytes()),
         "027632edf758361155ce9da490b781321e4fe4a35cafee6a2fbaa24f2913c8dfe703f324133f92f203537cd7f9c4f1cf1078020159111a18457809ce3c11950d87eb0000000000000000000000000000000400000014190000"
     );
+}
+
+// --- the reply stream, ERC-WWWW §9 ------------------------------------------------------
+
+/// A channel key, the responder's spending key and the initiator's reply key, with no key
+/// source: the two sides already share `k` (ERC-PPPP §3).
+fn reply_fixture() -> (Bytes32, Master, CompressedPoint, Master, CompressedPoint) {
+    let responder = Master {
+        spending_seed: Zeroizing::new([0x11; 32]),
+    };
+    let initiator = Master {
+        spending_seed: Zeroizing::new([0x61; 32]),
+    };
+    let spending = pqsa_ec::public_point(&responder.spending_seed).unwrap();
+    let reply_pk = pqsa_ec::public_point(&initiator.spending_seed).unwrap();
+    ([0x5c; 32], responder, spending, initiator, reply_pk)
+}
+
+#[test]
+fn the_reply_stream_pays_the_reply_key_under_its_own_label() {
+    let (k, responder, spending, initiator, reply_pk) = reply_fixture();
+    let mut back = SenderChannel::reply(Zeroizing::new(k), reply_pk);
+    assert_eq!(back.stream(), Stream::Reply);
+    let memos: Vec<Memo> = (0..3).map(|_| back.pay().unwrap()).collect();
+
+    // The responder's own book holds only the payment stream: its replies are not its funds.
+    let mut responder_book = ScannerChannels::default();
+    assert!(responder_book.open(&k, spending));
+    assert!(memos.iter().all(|m| responder_book.match_memo(m).is_none()));
+
+    let mut initiator_book = ScannerChannels::default();
+    assert!(initiator_book.open_reply(&k, reply_pk));
+    for (i, memo) in memos.iter().enumerate() {
+        let m = initiator_book.match_memo(&wire(memo)).unwrap();
+        assert_eq!((m.stream, m.counter), (Stream::Reply, i as u128 + 1));
+        let key = spend_key(&initiator, &m).unwrap();
+        assert_eq!(address_of_key(&key), m.stealth_address);
+        assert!(matches!(
+            spend_key(&responder, &m),
+            Err(Error::MasterKeyMismatch)
+        ));
+    }
+
+    // Same key and counter, other label: a different secret, so a different address.
+    let (_, forward) = Stream::Payment.payment_at(&k, 1, &reply_pk).unwrap();
+    assert_ne!(forward, memos[0].stealth_address);
+    assert_ne!(*Stream::Payment.secret(&k, 1), *Stream::Reply.secret(&k, 1));
+    assert_eq!(Stream::Payment.secret(&k, 1), payment_secret(&k, 1));
+}
+
+#[test]
+fn one_book_holds_both_streams_of_a_channel_apart() {
+    let (k, _, spending, _, reply_pk) = reply_fixture();
+    let mut book = ScannerChannels::default();
+    assert!(book.open(&k, spending));
+    assert!(book.open_reply(&k, reply_pk));
+    assert!(!book.open_reply(&k, reply_pk), "a stream is held once");
+    assert_eq!(book.len(), 2);
+    assert!(book.holds(Stream::Payment, &k) && book.holds(Stream::Reply, &k));
+
+    let mut forward = SenderChannel::new(Zeroizing::new(k), spending);
+    let mut back = SenderChannel::reply(Zeroizing::new(k), reply_pk);
+    let f = book.match_memo(&forward.pay().unwrap()).unwrap();
+    let b = book.match_memo(&back.pay().unwrap()).unwrap();
+    assert_eq!((f.stream, f.counter), (Stream::Payment, 1));
+    assert_eq!((b.stream, b.counter), (Stream::Reply, 1));
+
+    let retired = book.retire(Stream::Reply, &k).unwrap();
+    assert_eq!(retired.highest_counter(), 1);
+    assert!(book.holds(Stream::Payment, &k) && !book.holds(Stream::Reply, &k));
+    assert!(book.match_memo(&back.pay().unwrap()).is_none());
+    assert_eq!(book.match_memo(&forward.pay().unwrap()).unwrap().counter, 2);
+}
+
+#[test]
+fn reply_stream_records_carry_their_stream() {
+    let (k, _, _, _, reply_pk) = reply_fixture();
+    let mut back = SenderChannel::reply(Zeroizing::new(k), reply_pk);
+    let memo = back.pay().unwrap();
+    let mut book = ScannerChannels::default();
+    book.open_reply(&k, reply_pk);
+    book.match_memo(&memo).unwrap();
+
+    let sender = back.to_bytes();
+    assert_eq!((sender.len(), sender[0]), (82, 0x10 | ROLE_SENDER));
+    let restored = SenderChannel::from_bytes(&sender).unwrap();
+    assert_eq!(
+        (restored.stream(), restored.next_counter()),
+        (Stream::Reply, 2)
+    );
+    let scanner = book.iter().next().unwrap().to_bytes();
+    assert_eq!(scanner[0], 0x10 | ROLE_SCANNER);
+    let restored = ScannerChannel::from_bytes(&scanner).unwrap();
+    assert_eq!(restored.stream(), Stream::Reply);
+
+    assert!(ScannerChannel::from_bytes(&sender).is_err());
+    assert!(SenderChannel::from_bytes(&scanner).is_err());
+    for byte in [0x00, 0x03, 0x21, 0x22, 0x31, 0xf1] {
+        let mut b = sender.to_vec();
+        b[0] = byte;
+        assert!(SenderChannel::from_bytes(&b).is_err(), "{byte:#04x}");
+        let mut b = scanner.to_vec();
+        b[0] = byte;
+        assert!(ScannerChannel::from_bytes(&b).is_err(), "{byte:#04x}");
+    }
+
+    let mut fresh = ScannerChannels::default();
+    assert!(fresh.restore(restored));
+    assert!(fresh.match_memo(&memo).is_none(), "counter 1 was matched");
+    assert_eq!(fresh.match_memo(&back.pay().unwrap()).unwrap().counter, 2);
+}
+
+#[test]
+fn reply_keys_follow_section_9() {
+    let a = pqsa_ec::public_point(&[0x61; 32]).unwrap();
+    let b = pqsa_ec::public_point(&[0x62; 32]).unwrap();
+    let after = |keys: &[CompressedPoint]| {
+        let mut r = ReplyKeys::default();
+        for k in keys {
+            r.observe(*k);
+        }
+        r
+    };
+    assert_eq!(after(&[]).usable(), None);
+    assert_eq!(after(&[a]).usable(), Some(a));
+    assert_eq!(after(&[a, a]).usable(), Some(a));
+    assert_eq!(after(&[a, b]), ReplyKeys::Conflict);
+    assert_eq!(after(&[a, b, a]).usable(), None, "a conflict is final");
+
+    for r in [after(&[]), after(&[a]), after(&[a, b])] {
+        assert_eq!(ReplyKeys::from_bytes(&r.to_bytes()), Ok(r));
+    }
+    assert_eq!(after(&[a]).to_bytes().len(), 34);
+    for bad in [&[][..], &[0x03], &[0x00, 0x00], &[0x01], &[0x02, 0x00]] {
+        assert!(ReplyKeys::from_bytes(bad).is_err());
+    }
+    let mut off_curve = after(&[a]).to_bytes();
+    off_curve[1] = 0x04;
+    assert!(ReplyKeys::from_bytes(&off_curve).is_err());
+}
+
+// --- notes, ERC-NNNN --------------------------------------------------------------------
+
+/// A compressed encoding whose x is above the field prime: no point.
+const OFF_CURVE: [u8; 33] = {
+    let mut b = [0xff; 33];
+    b[0] = 0x02;
+    b
+};
+
+fn note_pair(direction: Direction) -> (NoteSender, NoteScanners) {
+    let k = [0x5c; 32];
+    let mut inbox = NoteScanners::default();
+    assert!(inbox.open(direction, &k));
+    (NoteSender::new(Zeroizing::new(k), direction), inbox)
+}
+
+#[test]
+fn a_note_round_trips_and_the_aead_decides() {
+    let (mut out, mut inbox) = note_pair(Direction::Forward);
+    let note = out.send_data(b"invoice 42").unwrap();
+    assert_eq!(note.len(), b"invoice 42".len() + NOTE_MIN_BYTES);
+
+    // Altered after the tag: the tag still points at counter 1, and the AEAD refuses it.
+    for i in [NOTE_TAG_BYTES, note.len() - 1] {
+        let mut bad = note.clone();
+        bad[i] ^= 1;
+        assert!(inbox.match_note(&bad).is_none());
+    }
+    assert_eq!(
+        inbox.iter().next().unwrap().highest_counter(),
+        0,
+        "nothing recorded"
+    );
+
+    let n = inbox.match_note(&note).unwrap();
+    assert_eq!(
+        (n.direction, n.counter, n.kind, &n.body[..]),
+        (Direction::Forward, 1, TYPE_DATA, &b"invoice 42"[..])
+    );
+    assert_eq!(*n.channel_key, [0x5c; 32]);
+    assert!(n.reply_key().is_none());
+    assert!(
+        inbox.match_note(&note).is_none(),
+        "a replayed note matches once"
+    );
+}
+
+#[test]
+fn notes_find_their_counter_in_the_window() {
+    let (mut out, mut inbox) = note_pair(Direction::Forward);
+    let notes: Vec<Vec<u8>> = (1..=SCAN_LOOKAHEAD as u128 + 3)
+        .map(|i| out.send_data(&i.to_be_bytes()).unwrap())
+        .collect();
+    let counter =
+        |inbox: &mut NoteScanners, i: usize| inbox.match_note(&notes[i]).map(|n| n.counter);
+    assert_eq!(counter(&mut inbox, 1), Some(2));
+    assert_eq!(
+        counter(&mut inbox, 0),
+        Some(1),
+        "out of order, below the highest"
+    );
+    assert_eq!(counter(&mut inbox, 0), None, "replayed");
+    assert_eq!(counter(&mut inbox, 22), None, "23 is past 2 + L");
+    assert_eq!(counter(&mut inbox, 21), Some(22), "22 is 2 + L");
+    assert_eq!(counter(&mut inbox, 22), Some(23), "and now 23 is inside");
+    assert_eq!(counter(&mut inbox, 2), None, "3 is not above 23 - L");
+    assert_eq!(counter(&mut inbox, 3), Some(4));
+}
+
+#[test]
+fn note_directions_and_payments_stay_apart() {
+    let k = [0x5c; 32];
+    let mut forward = NoteSender::new(Zeroizing::new(k), Direction::Forward);
+    let mut reply = NoteSender::new(Zeroizing::new(k), Direction::Reply);
+    let f = forward.send_data(b"same body").unwrap();
+    let r = reply.send_data(b"same body").unwrap();
+    assert_ne!(f[..NOTE_TAG_BYTES], r[..NOTE_TAG_BYTES]);
+
+    let mut responder = NoteScanners::default();
+    responder.open(Direction::Forward, &k);
+    let mut initiator = NoteScanners::default();
+    initiator.open(Direction::Reply, &k);
+    assert!(responder.match_note(&r).is_none());
+    assert!(initiator.match_note(&f).is_none());
+    assert_eq!(
+        responder.match_note(&f).unwrap().direction,
+        Direction::Forward
+    );
+    assert_eq!(
+        initiator.match_note(&r).unwrap().direction,
+        Direction::Reply
+    );
+
+    // Notes and SAP's payments on one key never share a secret.
+    for c in 1..=3 {
+        let notes = [Direction::Forward, Direction::Reply].map(|d| *note_secret(d, &k, c));
+        let payments = [Stream::Payment, Stream::Reply].map(|s| *s.secret(&k, c));
+        for n in notes {
+            assert!(!payments.contains(&n));
+        }
+        assert_ne!(notes[0], notes[1]);
+    }
+}
+
+#[test]
+fn the_sender_refuses_reserved_types_and_misplaced_reply_keys() {
+    let reply_pk = pqsa_ec::public_point(&[0x61; 32]).unwrap();
+    let (mut out, mut inbox) = note_pair(Direction::Forward);
+    assert!(matches!(
+        out.send(TYPE_RESERVED, b""),
+        Err(Error::Malformed)
+    ));
+    assert!(matches!(
+        out.send(TYPE_REPLY_KEY, &OFF_CURVE),
+        Err(Error::Malformed)
+    ));
+    assert!(matches!(
+        out.send(TYPE_REPLY_KEY, &reply_pk.as_bytes()[..32]),
+        Err(Error::Malformed)
+    ));
+    assert_eq!(out.next_counter(), 1, "a refused note consumes nothing");
+
+    let (mut back, _) = note_pair(Direction::Reply);
+    assert!(matches!(
+        back.send_reply_key(&reply_pk),
+        Err(Error::Malformed)
+    ));
+    assert_eq!(back.next_counter(), 1);
+
+    // A type this scanner does not implement still matches and takes its counter.
+    let unknown = out.send(0x07, b"later").unwrap();
+    let n = inbox.match_note(&unknown).unwrap();
+    assert_eq!((n.counter, n.kind), (1, 0x07));
+    assert!(n.reply_key().is_none());
+
+    let key_note = out.send_reply_key(&reply_pk).unwrap();
+    assert_eq!(key_note.len(), 33 + NOTE_MIN_BYTES);
+    assert_eq!(
+        inbox.match_note(&key_note).unwrap().reply_key(),
+        Some(reply_pk)
+    );
+}
+
+#[test]
+fn a_reply_key_note_carries_a_key_only_when_well_formed() {
+    let k = [0x5c; 32];
+    let reply_pk = pqsa_ec::public_point(&[0x61; 32]).unwrap();
+    // Built below the sender's checks, as a misbehaving peer would.
+    let cases: [(Direction, &[u8]); 4] = [
+        (Direction::Forward, reply_pk.as_bytes()),
+        (Direction::Reply, reply_pk.as_bytes()),
+        (Direction::Forward, &OFF_CURVE),
+        (Direction::Forward, &reply_pk.as_bytes()[..32]),
+    ];
+    for (i, (direction, body)) in cases.into_iter().enumerate() {
+        let note = note_at(direction, &k, 1, TYPE_REPLY_KEY, body).unwrap();
+        let mut inbox = NoteScanners::default();
+        inbox.open(direction, &k);
+        let n = inbox.match_note(&note).expect("matched whatever the body");
+        assert_eq!(n.reply_key().is_some(), i == 0, "case {i}");
+    }
+
+    let reserved = note_at(Direction::Forward, &k, 1, TYPE_RESERVED, b"").unwrap();
+    assert_eq!(reserved.len(), NOTE_MIN_BYTES);
+    let (_, mut inbox) = note_pair(Direction::Forward);
+    assert!(
+        inbox.match_note(&reserved[..NOTE_MIN_BYTES - 1]).is_none(),
+        "short"
+    );
+    assert_eq!(inbox.match_note(&reserved).unwrap().kind, TYPE_RESERVED);
+}
+
+#[test]
+fn note_records_carry_their_stream_and_round_trip() {
+    let (mut out, mut inbox) = note_pair(Direction::Forward);
+    let notes: Vec<Vec<u8>> = (0..3).map(|_| out.send_data(b"x").unwrap()).collect();
+    inbox.match_note(&notes[1]).unwrap();
+
+    let sender = out.to_bytes();
+    assert_eq!((sender.len(), sender[0]), (49, 0x20 | ROLE_SENDER));
+    assert_eq!(NoteSender::from_bytes(&sender).unwrap().next_counter(), 4);
+    let scanner = inbox.iter().next().unwrap().to_bytes();
+    assert_eq!(scanner[0], 0x20 | ROLE_SCANNER);
+    assert_eq!(
+        scanner.len(),
+        33 + WINDOW_HEADER_BYTES + SCAN_LOOKAHEAD.div_ceil(8)
+    );
+    let (back, _) = note_pair(Direction::Reply);
+    assert_eq!(back.to_bytes()[0], 0x30 | ROLE_SENDER);
+
+    assert!(NoteScanner::from_bytes(&sender).is_err());
+    assert!(NoteSender::from_bytes(&scanner).is_err());
+    for byte in [0x01, 0x02, 0x11, 0x12, 0x23, 0x41] {
+        let mut b = scanner.to_vec();
+        b[0] = byte;
+        assert!(NoteScanner::from_bytes(&b).is_err(), "{byte:#04x}");
+    }
+    let mut zero = sender.to_vec();
+    zero[33..].copy_from_slice(&0u128.to_be_bytes());
+    assert!(NoteSender::from_bytes(&zero).is_err());
+
+    // SAP's records are not notes', and notes' are not SAP's.
+    let (_, _, _, ch, book) = opened();
+    assert!(NoteSender::from_bytes(&ch.to_bytes()).is_err());
+    assert!(NoteScanner::from_bytes(&book.iter().next().unwrap().to_bytes()).is_err());
+    assert!(ScannerChannel::from_bytes(&scanner).is_err());
+
+    let mut fresh = NoteScanners::default();
+    let restored = NoteScanner::from_bytes(&scanner).unwrap();
+    assert!(fresh.restore(restored.clone()));
+    assert!(!fresh.restore(restored));
+    assert!(fresh.match_note(&notes[1]).is_none());
+    assert_eq!(fresh.match_note(&notes[0]).unwrap().counter, 1);
+    assert_eq!(fresh.match_note(&notes[2]).unwrap().counter, 3);
+    assert!(fresh.retire(Direction::Forward, &[0x5c; 32]).is_some() && fresh.is_empty());
+}
+
+#[test]
+fn note_types_redact_secrets() {
+    let (mut out, mut inbox) = note_pair(Direction::Forward);
+    let n = inbox
+        .match_note(&out.send_data(b"a secret body").unwrap())
+        .unwrap();
+    let printed = format!("{n:?} {out:?} {inbox:?} {:?}", inbox.iter().next().unwrap());
+    assert!(!printed.contains(&hex::encode([0x5c; 32])));
+    assert!(
+        !printed.contains("a secret body") && !printed.contains(&hex::encode(b"a secret body"))
+    );
+    assert!(printed.contains("[REDACTED]"));
+    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
+    assert_zeroize_on_drop(&n.body);
+    assert_zeroize_on_drop(&out.to_bytes());
 }

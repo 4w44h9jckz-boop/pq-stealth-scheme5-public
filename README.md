@@ -30,13 +30,19 @@ The all-nonzero classical baseline is 28 313 gas for a 34 B announcement, so an 
 costs 3.11x a classical announcement and a memo 0.95x. In exchange, both sides keep a channel
 key and a counter per channel, and a channel has no forward secrecy.
 
-The specification is three drafts, split as `spec/ARCHITECTURE.md` describes:
+The same channel key carries traffic in both directions. The responder can pay the initiator
+back with memos on a second stream, the reply stream, once the initiator has sent it a reply
+key; and either side can send the other encrypted notes, short AES-256-GCM-SIV ciphertexts
+that need no address and no particular delivery mechanism. The reply key travels in a note.
+
+The specification is four drafts, split as `spec/ARCHITECTURE.md` describes:
 
 | draft | what it specifies | vectors |
 |---|---|---|
 | ERC-PPPP, `spec/ERC-PPPP-pairwise-channels.md` | the pairwise channel: stream secrets, counters, the scanner's window, channel state, and what a key-source or usage profile must state | `section-3.json` |
-| ERC-WWWW, `spec/ERC-WWWW-schemeid5.md` | schemeId 5, stealth payments on a channel: the memo, its match test, the discovery entry, and the gas figures | `section-1.json`, `section-2.json` |
+| ERC-WWWW, `spec/ERC-WWWW-schemeid5.md` | schemeId 5, stealth payments on a channel: the memo, its match test, the discovery entry, the reply stream, and the gas figures | `section-1.json`, `section-2.json` |
 | ERC-KKKK, `spec/ERC-KKKK-erc8441-channel-keys.md` | the key-source profile for ERC-8441's schemeId 3: every schemeId 3 payment opens a channel | `section-4.json` |
+| ERC-NNNN, `spec/ERC-NNNN-channel-notes.md` | encrypted notes on a channel: the note key and tag, the note, its match test, and the reply-key note | `section-5.json` |
 
 They are drafts: none has an ERC number or a `discussions-to` thread yet, and `schemeId` 5 is
 not reserved with the ERC-5564 authors.
@@ -45,12 +51,12 @@ not reserved with the ERC-5564 authors.
 
 | path | what it is |
 |---|---|
-| `spec/ERC-*.md` | the three drafts, in the ERCs repository format; their links resolve once each is at `ERCS/erc-NNNN.md` with its vector files (table above) under `assets/eip-NNNN/vectors/` |
+| `spec/ERC-*.md` | the four drafts, in the ERCs repository format; their links resolve once each is at `ERCS/erc-NNNN.md` with its vector files (table above) under `assets/eip-NNNN/vectors/` |
 | `spec/ARCHITECTURE.md` | a non-normative design note: how the draft splits into a pairwise core, key-source and usage profiles (SAP is one), delivery, a registry and a suite registry, and how that maps to the secparam note's §7.1 |
 | `crates/core` | errors, the delegation check, the deterministic seed streams used by the vectors and the harness, and schemeId 3's `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
 | `crates/kem` | ML-KEM-1024, over `ml-kem`, checked against NIST's own ACVP cases |
-| `crates/channel` | the channel, split as `spec/ARCHITECTURE.md` describes: the pairwise core (`pairwise`, ERC-PPPP): stream secrets, the sender's counter, the scanner's window, role tags; the SAP usage profile, schemeId 5 (`sap`, ERC-WWWW): payment secrets, memos, the discovery entry, the sender's and scanner's channels, persistence, the spend key; and the schemeId 3 key source (`scheme3`, ERC-KKKK): ERC-8441's keys, combiner, payment and match, and the channel key |
+| `crates/channel` | the channel, split as `spec/ARCHITECTURE.md` describes: the pairwise core (`pairwise`, ERC-PPPP): stream secrets, the sender's counter, the scanner's window, role tags; the SAP usage profile, schemeId 5 (`sap`, ERC-WWWW): the payment and reply streams, memos, the discovery entry, the sender's and scanner's channels, persistence, the spend key, the reply-key rule; the encrypted-note usage profile (`notes`, ERC-NNNN): note keys and tags, sealing and opening, the note sender and scanner, the reply-key note; and the schemeId 3 key source (`scheme3`, ERC-KKKK): ERC-8441's keys, combiner, payment and match, and the channel key |
 | `vectors/` | the fixtures, each row saying what it pins and which wrong output it catches |
 | `harness/` | the gas harnesses: real transactions against the pinned contracts, with their receipts |
 | `tools/` | fixture generation, size derivation, and offline snapshot/document checks |
@@ -76,8 +82,9 @@ python3 tools/run_selftests.py
 python3 tools/gen_vectors.py --check
 ```
 
-`cargo test` runs the unit tests and `crates/channel/src/spec_vectors.rs`, which runs all 25
-committed vector rows through the implementation.
+`cargo test` runs the unit tests and `crates/channel/src/spec_vectors.rs`, which runs all 35
+committed vector rows through the implementation, and RFC 8452's AES-256-GCM-SIV vectors through
+the AEAD it uses.
 `run_selftests.py` runs the three `tools/test-*.py` scripts (sizes, vector generator, snapshot and docs).
 `gen_vectors.py --check` regenerates `vectors/` and compares it to what is committed.
 `check_measured.py` and `check_shared.py` are included in `run_selftests.py`.
@@ -92,11 +99,15 @@ python3 harness/bench.py all --check
 
 The committed receipts were measured on Anvil from Foundry 1.5.1-stable (see `harness/README.md`).
 
-The fixtures are generated from `tools/vecprim.py` and `tools/gen_vectors.py`,
+The fixtures are generated from `tools/vecprim.py`, `tools/gcmsiv.py` and `tools/gen_vectors.py`,
 which are **independent** from the reference implementation that they test:
-the payment secrets, the scanner's window, the discovery entry, the schemeId 3 profile and the
-replay rules are implemented once in Python from the specification and once in Rust.
+the payment secrets, the scanner's window, the discovery entry, the reply stream and its key
+rule, the notes, the schemeId 3 profile and the replay rules are implemented once in Python
+from the specification and once in Rust.
 For ML-KEM: the ciphertexts are of **NIST's own ACVP file**, vendored at `vectors/tier1/`.
+For AES-256-GCM-SIV: `tools/gcmsiv.py` is written from RFC 8452 in the standard library, the
+reference uses the `aes-gcm-siv` crate, and both are checked against **RFC 8452's own
+vectors**, vendored beside the ACVP file; the generator refuses to run if its AEAD disagrees.
 
 ## Compatibility with schemeId 3
 

@@ -2,14 +2,15 @@
 //! (`spec/ARCHITECTURE.md`, Section 4.1), specified by `spec/ERC-WWWW-schemeid5.md`. A bare
 //! section number in this module is that document's; the core's are cited as ERC-PPPP's.
 //!
-//! Each counter's secret on SAP's stream is an ERC-5564 stealth payment: §1 gives its offset,
-//! view tag and address, §6 its spend key, and §7 its one-byte memo. The match test is the
-//! view tag, then the address, and the address decides (§5). This module also holds the
-//! schemeId 5 registry entry (§3), which lists the key sources a recipient accepts memos on.
+//! Each counter's secret on one of SAP's two streams ([`Stream`], §2) is an ERC-5564 stealth
+//! payment: §1 gives its offset, view tag and address, §6 its spend key, and §7 its one-byte
+//! memo. The match test is the view tag, then the address, and the address decides (§5). This
+//! module also holds the schemeId 5 registry entry (§3), which lists the key sources a recipient
+//! accepts memos on, and the reply-key rule of §9 ([`ReplyKeys`]).
 //!
 //! The counters, the window and their persistence are the core's ([`crate::pairwise`]).
-//! [`SenderChannel`] and [`ScannerChannel`] put them together with the channel key, the
-//! recipient's spending point and this profile's match test.
+//! [`SenderChannel`] and [`ScannerChannel`] put them together with the channel key, one stream,
+//! the spending point that stream pays and this profile's match test.
 
 use std::collections::BTreeMap;
 
@@ -39,10 +40,72 @@ const DS_VIEWTAG: &[u8] = b"pq-stealth/view-tag/v1";
 /// The payment-secret domain separator (§2): the label of SAP's initiator-to-responder
 /// stream in [`stream_secret`].
 pub const DS_PAYMENT: &[u8] = b"pq-stealth/pairwise-payment/v1";
+/// The label of SAP's responder-to-initiator stream, the reply stream (§2, §9).
+pub const DS_PAYMENT_REPLY: &[u8] = b"pq-stealth/pairwise-payment-reply/v1";
 
-/// Bytes every channel record starts with: `role(1) ‖ k_pairwise(32) ‖ spending(33)`. The
+/// One of SAP's two streams on a channel (§2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stream {
+    /// Initiator to responder, under [`DS_PAYMENT`]: pays the responder's spending key, which
+    /// the key source gives. Counter 0 is the opening.
+    Payment,
+    /// Responder to initiator, under [`DS_PAYMENT_REPLY`]: pays the initiator's reply key,
+    /// which the initiator sends in a reply-key note (§9, [`crate::notes`]).
+    Reply,
+}
+
+impl Stream {
+    /// The stream's label in [`stream_secret`].
+    #[must_use]
+    pub const fn label(self) -> &'static [u8] {
+        match self {
+            Self::Payment => DS_PAYMENT,
+            Self::Reply => DS_PAYMENT_REPLY,
+        }
+    }
+
+    /// The secret at `counter` on this stream: `SHA256(label ‖ k_pairwise ‖ u128be(counter))`.
+    #[must_use]
+    pub fn secret(self, k_pairwise: &Bytes32, counter: u128) -> Zeroizing<Bytes32> {
+        stream_secret(self.label(), k_pairwise, counter)
+    }
+
+    /// The view tag and address of the memo at `counter` on this stream, paying `payee`. §2.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoValidScalar`] if `H(ss_counter)` fails its range check.
+    pub fn payment_at(
+        self,
+        k_pairwise: &Bytes32,
+        counter: u128,
+        payee: &CompressedPoint,
+    ) -> Result<([u8; VIEW_TAG_BYTES], [u8; 20]), Error> {
+        let ss = self.secret(k_pairwise, counter);
+        Ok((view_tag_of(&ss), stealth_address_of(payee, &ss)?))
+    }
+
+    /// The high nibble of a persisted record's role byte ([`crate::pairwise::ROLE_SENDER`]).
+    /// The payment stream's is 0, so its records keep the bytes they had before the reply
+    /// stream existed.
+    const fn record_nibble(self) -> u8 {
+        match self {
+            Self::Payment => 0x00,
+            Self::Reply => 0x10,
+        }
+    }
+
+    /// The stream and the role in a record's first byte, if it is one of SAP's.
+    fn of_record(byte: u8, role: u8) -> Option<Self> {
+        [Self::Payment, Self::Reply]
+            .into_iter()
+            .find(|s| byte == s.record_nibble() | role)
+    }
+}
+
+/// Bytes every channel record starts with: `role(1) ‖ k_pairwise(32) ‖ payee(33)`. The
 /// core's state follows: a [`Counter`] in a [`SenderChannel`] record, a [`Window`] in a
-/// [`ScannerChannel`] record.
+/// [`ScannerChannel`] record. The role byte's high nibble names the [`Stream`].
 const RECORD_PREFIX_BYTES: usize = 1 + 32 + 33;
 /// Bytes of a [`SenderChannel`] record.
 const SENDER_RECORD_BYTES: usize = RECORD_PREFIX_BYTES + COUNTER_BYTES;
@@ -56,8 +119,8 @@ pub fn spend_key_bytes(k: &SpendKey) -> &[u8] {
     k.expose_secret()
 }
 
-/// The recipient's spending secret: the `spending_sk` of the key source whose `spending_pk`
-/// the channel's addresses are derived from (§2). Never delegated.
+/// The payee's spending secret: on the payment stream the responder's `spending_sk` under the
+/// key source, on the reply stream the initiator's `reply_sk` (§6). Never delegated.
 #[derive(Clone)]
 pub struct Master {
     /// Scalar every one-time key is offset from.
@@ -99,8 +162,9 @@ pub fn offset_of(ss: &Bytes32) -> Result<Zeroizing<Bytes32>, Error> {
 
 /// `ss_i = SHA256("pq-stealth/pairwise-payment/v1" ‖ k_pairwise ‖ u128be(i))`. §2.
 ///
-/// The core's [`stream_secret`] under [`DS_PAYMENT`]. Memos use counters 1 and up. The counter
-/// is derived on both sides and never published.
+/// The payment stream's secret: the core's [`stream_secret`] under [`DS_PAYMENT`]. Memos use
+/// counters 1 and up. The counter is derived on both sides and never published.
+/// [`Stream::secret`] gives either stream's.
 #[must_use]
 pub fn payment_secret(k_pairwise: &Bytes32, counter: u128) -> Zeroizing<Bytes32> {
     stream_secret(DS_PAYMENT, k_pairwise, counter)
@@ -117,7 +181,7 @@ pub(crate) fn stealth_address_of(
     Ok(pqsa_ec::address_of(&stealth))
 }
 
-/// The view tag and address of the payment at `counter`. §2.
+/// The view tag and address of the payment at `counter` on the payment stream. §2.
 ///
 /// # Errors
 ///
@@ -127,8 +191,7 @@ pub fn payment_at(
     counter: u128,
     spending: &CompressedPoint,
 ) -> Result<([u8; VIEW_TAG_BYTES], [u8; 20]), Error> {
-    let ss = payment_secret(k_pairwise, counter);
-    Ok((view_tag_of(&ss), stealth_address_of(spending, &ss)?))
+    Stream::Payment.payment_at(k_pairwise, counter, spending)
 }
 
 // ------------------------------------------------------------------------------------------
@@ -232,18 +295,21 @@ impl Memo {
 // Sender, §4
 // ------------------------------------------------------------------------------------------
 
-/// A channel as the SENDER holds it. Cannot be scanned with. ERC-PPPP §7.
+/// One stream of a channel as its SENDER holds it. Cannot be scanned with. ERC-PPPP §7.
 #[derive(Clone)]
 pub struct SenderChannel {
     pub(crate) k_pairwise: Zeroizing<Bytes32>,
+    stream: Stream,
+    /// The key this stream pays: the responder's spending key, or the initiator's reply key.
     spending: CompressedPoint,
-    /// The core's counter on SAP's stream. Persist it before announcing (ERC-PPPP §5).
+    /// The core's counter on this stream. Persist it before announcing (ERC-PPPP §5).
     counter: Counter,
 }
 
 impl SenderChannel {
-    /// The sender's side of a channel a key source has just opened (ERC-PPPP §3): the channel key, the
-    /// recipient's spending point, and next counter [`crate::pairwise::FIRST_COUNTER`].
+    /// The initiator's payment stream on a channel a key source has just opened (ERC-PPPP §3):
+    /// the channel key, the responder's spending point, and next counter
+    /// [`crate::pairwise::FIRST_COUNTER`].
     ///
     /// A key source calls this once per opening. Calling it again for the same key restarts
     /// the counter and repeats every address on the channel (§4); restore a channel with
@@ -252,9 +318,37 @@ impl SenderChannel {
     pub fn new(k_pairwise: Zeroizing<Bytes32>, spending: CompressedPoint) -> Self {
         Self {
             k_pairwise,
+            stream: Stream::Payment,
             spending,
             counter: Counter::new(),
         }
+    }
+
+    /// The responder's reply stream (§9), paying the initiator's `reply_key`. Take the key from
+    /// [`ReplyKeys::usable`], which applies §9's rule: none before a reply-key note, none after
+    /// two that differ. Same once-per-channel caveat as [`Self::new`].
+    #[must_use]
+    pub fn reply(k_pairwise: Zeroizing<Bytes32>, reply_key: CompressedPoint) -> Self {
+        Self {
+            k_pairwise,
+            stream: Stream::Reply,
+            spending: reply_key,
+            counter: Counter::new(),
+        }
+    }
+
+    /// Which stream this sender pays on.
+    #[must_use]
+    pub fn stream(&self) -> Stream {
+        self.stream
+    }
+
+    /// The channel key. Secret: it derives every payment and note on the channel. The
+    /// initiator needs it to send notes ([`crate::notes::NoteSender`]) and to scan its reply
+    /// stream ([`ScannerChannels::open_reply`]).
+    #[must_use]
+    pub fn key(&self) -> &Bytes32 {
+        &self.k_pairwise
     }
 
     /// Derive the next memo and consume its counter. §4.
@@ -268,7 +362,10 @@ impl SenderChannel {
     pub fn pay(&mut self) -> Result<Memo, Error> {
         loop {
             let counter = self.counter.take()?;
-            match payment_at(&self.k_pairwise, counter, &self.spending) {
+            match self
+                .stream
+                .payment_at(&self.k_pairwise, counter, &self.spending)
+            {
                 Ok((view_tag, stealth_address)) => {
                     return Ok(Memo {
                         view_tag,
@@ -288,12 +385,13 @@ impl SenderChannel {
     }
 
     /// Persisted form, role tag first. 82 bytes:
-    /// `0x01 ‖ k_pairwise(32) ‖ spending(33) ‖ next(16, big-endian)`. Secret.
+    /// `role ‖ k_pairwise(32) ‖ payee(33) ‖ next(16, big-endian)`, where `role` is `0x01` on
+    /// the payment stream and `0x11` on the reply stream. Secret.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         Zeroizing::new(
             [
-                &[ROLE_SENDER][..],
+                &[self.stream.record_nibble() | ROLE_SENDER][..],
                 self.k_pairwise.as_slice(),
                 self.spending.as_bytes(),
                 &self.counter.to_bytes(),
@@ -309,14 +407,16 @@ impl SenderChannel {
     /// [`Error::Malformed`] on a wrong role or length, an invalid point, or `next = 0`: counter
     /// 0 is never a memo (§2).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() != SENDER_RECORD_BYTES || bytes[0] != ROLE_SENDER {
+        if bytes.len() != SENDER_RECORD_BYTES {
             return Err(Error::Malformed);
         }
+        let stream = Stream::of_record(bytes[0], ROLE_SENDER).ok_or(Error::Malformed)?;
         let k: Bytes32 = bytes[1..33].try_into().map_err(|_| Error::Malformed)?;
         let spending = pqsa_ec::decode_point(&bytes[33..RECORD_PREFIX_BYTES])?;
         let counter = Counter::from_bytes(&bytes[RECORD_PREFIX_BYTES..])?;
         Ok(Self {
             k_pairwise: Zeroizing::new(k),
+            stream,
             spending,
             counter,
         })
@@ -338,17 +438,21 @@ pub struct Match {
     /// Which payment: 0 is the base payment that opened the channel, reported by its key
     /// source; memos are 1 or more.
     pub counter: u128,
+    /// The stream the payment is on. The opening is on [`Stream::Payment`], at counter 0.
+    pub stream: Stream,
     /// The channel the payment is on. As secret as the channel: it derives every payment on it.
     pub channel_key: Zeroizing<Bytes32>,
 }
 
-/// A channel as the SCANNER holds it. Cannot be paid from. §5, ERC-PPPP §7.
+/// One stream of a channel as its SCANNER holds it. Cannot be paid from. §5, ERC-PPPP §7.
 ///
 /// The core's [`Window`] says which counters to try; this profile tries them by view tag, then
 /// by address.
 #[derive(Clone)]
 pub struct ScannerChannel {
     k_pairwise: Zeroizing<Bytes32>,
+    stream: Stream,
+    /// The key this stream pays: the scanner's own spending key, or its own reply key.
     spending: CompressedPoint,
     window: Window,
     /// Expected view tag → candidate counters, rebuilt when the window moves. Two hashes per
@@ -357,9 +461,15 @@ pub struct ScannerChannel {
 }
 
 impl ScannerChannel {
-    fn new(k_pairwise: Zeroizing<Bytes32>, spending: CompressedPoint, window: Window) -> Self {
+    fn new(
+        k_pairwise: Zeroizing<Bytes32>,
+        stream: Stream,
+        spending: CompressedPoint,
+        window: Window,
+    ) -> Self {
         let mut ch = Self {
             k_pairwise,
+            stream,
             spending,
             window,
             tags: BTreeMap::new(),
@@ -371,7 +481,7 @@ impl ScannerChannel {
     fn reindex(&mut self) {
         let mut tags: BTreeMap<u8, Vec<u128>> = BTreeMap::new();
         for c in self.window.candidates() {
-            let tag = view_tag_of(&payment_secret(&self.k_pairwise, c));
+            let tag = view_tag_of(&self.stream.secret(&self.k_pairwise, c));
             tags.entry(tag[0]).or_default().push(c);
         }
         self.tags = tags;
@@ -380,7 +490,7 @@ impl ScannerChannel {
     /// The match this memo would be on this channel, without changing anything.
     fn probe(&self, memo: &Memo) -> Option<Match> {
         for &counter in self.tags.get(&memo.view_tag[0])? {
-            let ss = payment_secret(&self.k_pairwise, counter);
+            let ss = self.stream.secret(&self.k_pairwise, counter);
             let Ok(address) = stealth_address_of(&self.spending, &ss) else {
                 continue;
             };
@@ -389,6 +499,7 @@ impl ScannerChannel {
                     stealth_address: address,
                     shared_secret: ss,
                     counter,
+                    stream: self.stream,
                     channel_key: self.k_pairwise.clone(),
                 });
             }
@@ -421,13 +532,20 @@ impl ScannerChannel {
         &self.k_pairwise
     }
 
-    /// Persisted form, role tag first: `0x02 ‖ k_pairwise(32) ‖ spending(33) ‖ window`, where
-    /// `window` is the core's [`Window::to_bytes`]: `high(16) ‖ lookahead(4) ‖ bitmap`. Secret.
+    /// Which stream this scanner matches.
+    #[must_use]
+    pub fn stream(&self) -> Stream {
+        self.stream
+    }
+
+    /// Persisted form, role tag first: `role ‖ k_pairwise(32) ‖ payee(33) ‖ window`, where
+    /// `role` is `0x02` on the payment stream and `0x12` on the reply stream, and `window` is
+    /// the core's [`Window::to_bytes`]: `high(16) ‖ lookahead(4) ‖ bitmap`. Secret.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         Zeroizing::new(
             [
-                &[ROLE_SCANNER][..],
+                &[self.stream.record_nibble() | ROLE_SCANNER][..],
                 self.k_pairwise.as_slice(),
                 self.spending.as_bytes(),
                 &self.window.to_bytes(),
@@ -445,23 +563,26 @@ impl ScannerChannel {
     /// (checked before anything is allocated), or a bitmap that does not mark `high` matched or
     /// marks a counter below 0.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() < RECORD_PREFIX_BYTES + WINDOW_HEADER_BYTES || bytes[0] != ROLE_SCANNER {
+        if bytes.len() < RECORD_PREFIX_BYTES + WINDOW_HEADER_BYTES {
             return Err(Error::Malformed);
         }
+        let stream = Stream::of_record(bytes[0], ROLE_SCANNER).ok_or(Error::Malformed)?;
         let k: Bytes32 = bytes[1..33].try_into().map_err(|_| Error::Malformed)?;
         let spending = pqsa_ec::decode_point(&bytes[33..RECORD_PREFIX_BYTES])?;
         let window = Window::from_bytes(&bytes[RECORD_PREFIX_BYTES..])?;
-        Ok(Self::new(Zeroizing::new(k), spending, window))
+        Ok(Self::new(Zeroizing::new(k), stream, spending, window))
     }
 }
 
-/// A scanner's open channels, keyed by channel key. §5, ERC-PPPP §7.
+/// A scanner's open streams, keyed by stream and channel key. §5, ERC-PPPP §7.
 ///
-/// Holds a channel only once a key source has opened it ([`Self::open`]), never holds a channel
-/// key twice, and matches memos against every channel it holds.
+/// Holds a channel's payment stream only once a key source has opened it ([`Self::open`]), and
+/// its reply stream only once the wallet has sent a reply key on it ([`Self::open_reply`]).
+/// Never holds a stream of a channel key twice, and matches memos against every stream it
+/// holds.
 #[derive(Clone)]
 pub struct ScannerChannels {
-    channels: BTreeMap<Bytes32, ScannerChannel>,
+    channels: BTreeMap<(Stream, Bytes32), ScannerChannel>,
     lookahead: usize,
 }
 
@@ -492,68 +613,89 @@ impl ScannerChannels {
         })
     }
 
-    /// Open a channel a key source has established (ERC-PPPP §3 and §7): `h = 0`, nothing matched but
-    /// counter 0, which belongs to the opening. `false`, and nothing changed, if the key is
-    /// already held: a replayed opening does not reset the channel.
+    /// Open the payment stream of a channel a key source has established (ERC-PPPP §3 and
+    /// §7): `h = 0`, nothing matched but counter 0, which belongs to the opening. `false`, and
+    /// nothing changed, if the key is already held: a replayed opening does not reset the
+    /// channel.
     ///
     /// A key source calls this only for an opening its scanner matched, never on
     /// decapsulation alone (ERC-PPPP §3). [`crate::scheme3::admit`] is the schemeId 3 profile's.
     pub fn open(&mut self, k_pairwise: &Bytes32, spending: CompressedPoint) -> bool {
-        if self.channels.contains_key(k_pairwise) {
+        self.open_stream(Stream::Payment, k_pairwise, spending)
+    }
+
+    /// The initiator's side: scan the reply stream of a channel it opened, paying its own
+    /// `reply_key`. Call it when sending the reply-key note, which §9 makes a promise to scan.
+    /// `false`, and nothing changed, if the stream is already held.
+    pub fn open_reply(&mut self, k_pairwise: &Bytes32, reply_key: CompressedPoint) -> bool {
+        self.open_stream(Stream::Reply, k_pairwise, reply_key)
+    }
+
+    fn open_stream(
+        &mut self,
+        stream: Stream,
+        k_pairwise: &Bytes32,
+        payee: CompressedPoint,
+    ) -> bool {
+        let id = (stream, *k_pairwise);
+        if self.channels.contains_key(&id) {
             return false;
         }
         let Ok(window) = Window::opened(self.lookahead) else {
             return false;
         };
         self.channels.insert(
-            *k_pairwise,
-            ScannerChannel::new(Zeroizing::new(*k_pairwise), spending, window),
+            id,
+            ScannerChannel::new(Zeroizing::new(*k_pairwise), stream, payee, window),
         );
         true
     }
 
-    /// Whether a channel key is held.
+    /// Whether a stream of a channel key is held.
     #[must_use]
-    pub fn holds(&self, k_pairwise: &Bytes32) -> bool {
-        self.channels.contains_key(k_pairwise)
+    pub fn holds(&self, stream: Stream, k_pairwise: &Bytes32) -> bool {
+        self.channels.contains_key(&(stream, *k_pairwise))
     }
 
-    /// Match a memo against every open channel. The derived address must equal the
-    /// announced one, so at most one channel and counter can match (a second would be a
+    /// Match a memo against every open stream. The derived address must equal the
+    /// announced one, so at most one stream and counter can match (a second would be a
     /// 160-bit collision).
     pub fn match_memo(&mut self, memo: &Memo) -> Option<Match> {
         let m = self.channels.values().find_map(|ch| ch.probe(memo))?;
-        self.channels.get_mut(&*m.channel_key)?.commit(m.counter);
+        self.channels
+            .get_mut(&(m.stream, *m.channel_key))?
+            .commit(m.counter);
         Some(m)
     }
 
-    /// Hold a persisted channel. `false`, and nothing changed, if its key is already held.
+    /// Hold a persisted stream. `false`, and nothing changed, if it is already held.
     pub fn restore(&mut self, channel: ScannerChannel) -> bool {
-        if self.channels.contains_key(channel.key()) {
+        let id = (channel.stream(), *channel.key());
+        if self.channels.contains_key(&id) {
             return false;
         }
-        self.channels.insert(*channel.key(), channel);
+        self.channels.insert(id, channel);
         true
     }
 
-    /// Stop deriving for a channel and return it, so it can be persisted and resumed (ERC-PPPP §7).
-    /// A retired channel MUST NOT be presented to the user as live.
-    pub fn retire(&mut self, key: &Bytes32) -> Option<ScannerChannel> {
-        self.channels.remove(key)
+    /// Stop deriving for a stream and return it, so it can be persisted and resumed
+    /// (ERC-PPPP §7). A retired stream MUST NOT be presented to the user as live.
+    pub fn retire(&mut self, stream: Stream, key: &Bytes32) -> Option<ScannerChannel> {
+        self.channels.remove(&(stream, *key))
     }
 
-    /// Every open channel, for persistence.
+    /// Every open stream, for persistence.
     pub fn iter(&self) -> impl Iterator<Item = &ScannerChannel> {
         self.channels.values()
     }
 
-    /// How many channels are open.
+    /// How many streams are open.
     #[must_use]
     pub fn len(&self) -> usize {
         self.channels.len()
     }
 
-    /// Whether no channel is open.
+    /// Whether no stream is open.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.channels.is_empty()
@@ -564,9 +706,10 @@ impl ScannerChannels {
 // Recipient, §6
 // ------------------------------------------------------------------------------------------
 
-/// `stealth_sk = (spending_sk + H(ss)) mod n`, checked against the match's address. §6.
+/// `stealth_sk = (payee_sk + H(ss)) mod n`, checked against the match's address. §6.
 ///
-/// For a memo `ss` is `ss_i`. For the payment that opened a channel it is the base scheme's
+/// `master` is the payee's: the responder's spending secret for a payment-stream match, the
+/// initiator's reply secret for a reply-stream match. For a memo `ss` is `ss_i`. For the payment that opened a channel it is the base scheme's
 /// payment secret, and the formula is the base scheme's: the schemeId 3 profile's is this one
 /// (ERC-KKKK).
 ///
@@ -588,10 +731,73 @@ pub fn spend_key(master: &Master, m: &Match) -> Result<SpendKey, Error> {
     Ok(key)
 }
 
+// ------------------------------------------------------------------------------------------
+// The reply key, §9
+// ------------------------------------------------------------------------------------------
+
+/// What a responder knows of one channel's reply key, from the reply-key notes it has matched
+/// (§9): none yet, one key, or keys that differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReplyKeys {
+    /// No reply-key note matched: no reply memo may be sent.
+    #[default]
+    None,
+    /// Every reply-key note matched carries this key.
+    Key(CompressedPoint),
+    /// Two reply-key notes carried different keys: no reply memo may be sent, ever, on this
+    /// channel. Someone other than the initiator holds the channel key.
+    Conflict,
+}
+
+impl ReplyKeys {
+    /// Record a reply key from a matched note ([`crate::notes::Note::reply_key`]).
+    pub fn observe(&mut self, key: CompressedPoint) {
+        *self = match *self {
+            Self::None => Self::Key(key),
+            Self::Key(held) if held == key => Self::Key(held),
+            Self::Key(_) | Self::Conflict => Self::Conflict,
+        };
+    }
+
+    /// The key reply memos may pay, if §9 allows any.
+    #[must_use]
+    pub fn usable(&self) -> Option<CompressedPoint> {
+        match self {
+            Self::Key(k) => Some(*k),
+            Self::None | Self::Conflict => None,
+        }
+    }
+
+    /// Persisted form: `0x00`, `0x01 ‖ key(33)`, or `0x02`. Keep it with the channel: a
+    /// conflict forgotten is a conflict a forged key can win.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::None => vec![0x00],
+            Self::Key(k) => [&[0x01][..], k.as_bytes()].concat(),
+            Self::Conflict => vec![0x02],
+        }
+    }
+
+    /// Restore from [`Self::to_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Malformed`] on any other shape, or an invalid point.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+        match bytes {
+            [0x00] => Ok(Self::None),
+            [0x01, key @ ..] if key.len() == 33 => Ok(Self::Key(pqsa_ec::decode_point(key)?)),
+            [0x02] => Ok(Self::Conflict),
+            _ => Err(Error::Malformed),
+        }
+    }
+}
+
 redacted_debug!(Master, secrets: [spending_seed], shown: []);
-redacted_debug!(Match, secrets: [shared_secret, channel_key], shown: [stealth_address, counter]);
-redacted_debug!(SenderChannel, secrets: [k_pairwise], shown: [spending, counter]);
-redacted_debug!(ScannerChannel, secrets: [k_pairwise, tags], shown: [spending, window]);
+redacted_debug!(Match, secrets: [shared_secret, channel_key], shown: [stealth_address, counter, stream]);
+redacted_debug!(SenderChannel, secrets: [k_pairwise], shown: [stream, spending, counter]);
+redacted_debug!(ScannerChannel, secrets: [k_pairwise, tags], shown: [stream, spending, window]);
 
 impl core::fmt::Debug for ScannerChannels {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

@@ -9,8 +9,9 @@
 //! ERC-5564: a usage profile composes these pieces and supplies the test that decides a match.
 //! [`crate::sap`] is the usage profile for schemeId 5.
 //!
-//! A stream is one usage profile in one direction, named by its label. The only stream today is
-//! SAP's initiator-to-responder stream, whose label is [`crate::sap::DS_PAYMENT`] (§4).
+//! A stream is one usage profile in one direction, named by its label (§4). This crate has
+//! four: SAP's payment and reply streams ([`crate::sap::Stream`]) and the two note streams
+//! ([`crate::notes::Direction`]).
 
 use std::collections::BTreeSet;
 
@@ -36,9 +37,13 @@ pub const SCAN_LOOKAHEAD: usize = 20;
 /// demanding a huge allocation before any policy sees it.
 pub const SCAN_LOOKAHEAD_MAX: usize = 1 << 16;
 
-/// Role tag for persisted SENDER state. §7. The first byte of a sender's record.
+/// Role tag for persisted SENDER state. §7. The low nibble of a sender's record's first
+/// byte. The high nibble names the stream: `0x0_` SAP's payment stream, `0x1_` its reply
+/// stream, `0x2_` the forward note stream, `0x3_` the reply note stream. A payment-stream
+/// record therefore starts with `0x01` or `0x02`, as it did before the other streams existed.
 pub const ROLE_SENDER: u8 = 0x01;
-/// Role tag for persisted SCANNER state. §7. The first byte of a scanner's record.
+/// Role tag for persisted SCANNER state. §7. The low nibble of a scanner's record's first
+/// byte; the high nibble names the stream, as for [`ROLE_SENDER`].
 pub const ROLE_SCANNER: u8 = 0x02;
 
 /// Bytes of [`Window::to_bytes`] before its bitmap: `high(16) ‖ lookahead(4)`.

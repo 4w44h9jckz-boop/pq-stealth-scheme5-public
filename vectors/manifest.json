@@ -12,6 +12,11 @@
       "sha256_of_upstream_file": "42d4cf0816c9998fd43259ffd28773944be096a94dff2140346fa3f6de75f055",
       "bytes": 1466549,
       "fetched": "2026-12-14"
+    },
+    "RFC-8452-AEAD_AES_256_GCM_SIV": {
+      "what": "RFC 8452, AES-GCM-SIV: Nonce Misuse-Resistant Authenticated Encryption, Appendix C.2 (AEAD_AES_256_GCM_SIV) and C.3 (counter wrap tests, AEAD_AES_256_GCM_SIV)",
+      "url": "https://www.rfc-editor.org/rfc/rfc8452.txt",
+      "sha256_of_source_text": "ca48ec466b401ce5d68d6d1628127a1800adcc16f2573646aaa3d7df284d3c17"
     }
   },
   "files": {
@@ -22,9 +27,9 @@
       "rows_withdrawn_or_reserved": 1
     },
     "section-2.json": {
-      "sha256": "a944de40fc2838ca592990c0f07fcdd96a13cad37938f22ac7010e4764283bfe",
-      "rows_in_plan": 7,
-      "rows_present": 7
+      "sha256": "e1852ed2a0ef143cf516cd5512b3dadec19a8ba014801b6d927674b59c9e5399",
+      "rows_in_plan": 10,
+      "rows_present": 10
     },
     "section-3.json": {
       "sha256": "a7d705a878ba9a393f021ee4660b5a670862d251960f186b85734f2d184ec806",
@@ -35,6 +40,11 @@
       "sha256": "75474fa5b0f84c087ba8aed1f9c4bf5eb5fe96b95bd033ae306dc3e1ffb4b961",
       "rows_in_plan": 10,
       "rows_present": 10
+    },
+    "section-5.json": {
+      "sha256": "d9bd264fd5e328a200d4ebd439a0548352683485b4166f94d424ce57960cc13e",
+      "rows_in_plan": 7,
+      "rows_present": 7
     }
   }
 }

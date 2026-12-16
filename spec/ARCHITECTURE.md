@@ -2,11 +2,12 @@
 
 This note is not normative.
 It describes how the draft splits into modules.
-The specification is three documents, and nothing here changes what they require:
+The specification is four documents, and nothing here changes what they require:
 
 - [ERC-PPPP](./ERC-PPPP-pairwise-channels.md), pairwise channels: the core, C;
-- [ERC-WWWW](./ERC-WWWW-schemeid5.md), stealth payments on pairwise channels: the SAP usage profile, `schemeId` 5;
-- [ERC-KKKK](./ERC-KKKK-erc8441-channel-keys.md), pairwise channel keys from ERC-8441 payments: a key-source profile, B.
+- [ERC-WWWW](./ERC-WWWW-schemeid5.md), stealth payments on pairwise channels: the SAP usage profile, `schemeId` 5, with its reply stream;
+- [ERC-KKKK](./ERC-KKKK-erc8441-channel-keys.md), pairwise channel keys from ERC-8441 payments: a key-source profile, B;
+- [ERC-NNNN](./ERC-NNNN-channel-notes.md), encrypted notes on pairwise channels: a second usage profile.
 
 A section number such as ERC-PPPP §7 refers to that document, and "Section 3.2" to this note.
 Where this note proposes something the specification does not say, it marks it **proposed**.
@@ -103,9 +104,9 @@ Elsewhere it is unused, so every stream starts at 1 and follows the same window 
 | stream | label | status |
 |---|---|---|
 | SAP, initiator to responder | `pq-stealth/pairwise-payment/v1` | specified (ERC-WWWW §2) |
-| SAP, responder to initiator | `pq-stealth/pairwise-payment-reply/v1` | proposed |
-| note, initiator to responder | `pq-stealth/pairwise-note/v1` | proposed |
-| note, responder to initiator | `pq-stealth/pairwise-note-reply/v1` | proposed |
+| SAP, responder to initiator | `pq-stealth/pairwise-payment-reply/v1` | specified (ERC-WWWW §9) |
+| note, initiator to responder | `pq-stealth/pairwise-note/v1` | specified (ERC-NNNN §2) |
+| note, responder to initiator | `pq-stealth/pairwise-note-reply/v1` | specified (ERC-NNNN §2) |
 
 **Direction.** With a label per direction, a wallet's outgoing and incoming streams on one channel derive different secrets.
 So a wallet cannot match its own payments on that channel.
@@ -118,10 +119,16 @@ An ERC-8441 opening neither carries nor authenticates it: the payer is anonymous
 So a reply stream needs one of two things:
 
 - a key source that authenticates both parties, or
-- the initiator's spending key sent out of band, bound to the channel.
+- the initiator's spending key sent to the responder, bound to the channel.
 
-Either way, the initiator's meta-address is then revealed to the responder.
-That is the point of a refund, but it should be the initiator's choice.
+ERC-WWWW §9 takes the second, and the channel itself carries the key:
+the initiator sends a reply key in an encrypted note (ERC-NNNN §4, type `0x02`),
+which the AEAD authenticates to the channel.
+The reply key SHOULD serve one channel only, so the initiator reveals no meta-address,
+and sending it is the initiator's choice: no reply memo may be sent before it.
+The key is authenticated to the channel, not to the initiator:
+under ERC-KKKK a holder of the responder's tracking key can also send one,
+which is why two different reply keys on one channel stop all replies (ERC-WWWW §9, item 4).
 
 ### 3.3 Counters and windows
 
@@ -211,8 +218,8 @@ A usage profile states what ERC-PPPP §8 lists:
 
 ### 4.1 SAP: `schemeId` 5
 
-- **Labels.** The forward label `"pq-stealth/pairwise-payment/v1"` is specified.
-  The reply label is proposed (Section 3.2).
+- **Labels.** The forward label `"pq-stealth/pairwise-payment/v1"` (ERC-WWWW §2)
+  and the reply label `"pq-stealth/pairwise-payment-reply/v1"` (ERC-WWWW §9).
 - **Use of `s`.** An ERC-5564 stealth payment: the offset `H(s)`, the view tag and the address (ERC-WWWW §1 and §2).
   The spend key is `stealth_sk = spending_sk + H(s)` (ERC-WWWW §6).
 - **Match.** The view tag, then the address.
@@ -224,21 +231,22 @@ A usage profile states what ERC-PPPP §8 lists:
   or with a backup of `k` (Section 3.4).
 - **Wire.** `announce(5, address, empty, view_tag ‖ optional token metadata)` (ERC-WWWW §7), delivered as an ERC-5564 log.
 - **From the registry.** The recipient's `spending_pk` under the key source.
-  The reply stream also needs the initiator's (Section 3.2).
+  The reply stream pays the initiator's reply key instead, which a note carries (Section 3.2).
 
-### 4.2 Encrypted note (**proposed**)
+### 4.2 Encrypted note: ERC-NNNN
 
-- **Use of `s`.** An AEAD key and a detection tag, both derived from `s` under their own separators.
-  This is a sketch, with no vectors yet.
-- **Match.** The tag selects a candidate counter, and decryption decides.
-- **Reused counter.** It depends on the AEAD, so the profile has to fix one.
-  - Under a nonce-misuse-resistant AEAD with a fixed nonce, such as AES-256-GCM-SIV as pq-envelope uses it, a reuse shows only whether two notes are identical.
-  - Under AES-GCM, a reuse is catastrophic.
-  - Either way, the repeated tag links the two notes.
+- **Labels.** `"pq-stealth/pairwise-note/v1"` from the initiator and `"pq-stealth/pairwise-note-reply/v1"` from the responder (ERC-NNNN §2).
+- **Use of `s`.** An AES-256-GCM-SIV key and an 8-byte note tag, each `SHA256` of `s` under its own separator (ERC-NNNN §3).
+- **Match.** The tag selects a candidate counter, and the AEAD decides.
+  A tag match whose `Open` fails records nothing (ERC-NNNN §5).
+- **Reused counter.** The AEAD is fixed as AES-256-GCM-SIV with a zero nonce, as pq-envelope uses it,
+  so a reuse shows only whether two notes are identical; under AES-GCM it would be catastrophic.
+  The repeated tag links the two notes (ERC-NNNN §8, item 4).
 - **Lost `k`.** It depends on what the note carries.
   In the secparam note the notification carries the opening of a note, which the recipient needs to claim the funds.
   There, a lost notification is covered by expiry and reclaim.
-- **Wire.** The tag, then the ciphertext.
+- **Wire.** `note_tag ‖ Seal(note_key, 0^12, type ‖ body, "")`, at least 25 bytes.
+  The type is inside the ciphertext: `0x01` data, `0x02` a reply key (ERC-NNNN §4).
   It can be delivered as a contract event, in a blob, through a mailbox, or out of band.
   It does not fit an ERC-5564 announcement, which needs a stealth address.
 
@@ -257,7 +265,7 @@ This is for detection hints that point at something else.
 
 A key-source profile states the following.
 Items 1 to 7 are ERC-PPPP §3's requirements, which no longer assume an ERC-5564 base payment.
-Item 8 is new (**proposed**).
+Item 8 is ERC-PPPP §3's last item, added with the reply stream.
 
 1. **Output.** Both parties obtain the same 32-byte `k`, and the profile assigns the two roles.
 2. **Opening on authentication only.** A party opens a channel only from a key-source message it has authenticated under the key source's own rules.
@@ -400,7 +408,7 @@ The contract stays as ERC-WWWW §3 states it: a sender MUST NOT start a stream t
 | the secparam note, §7.1 | here | status |
 |---|---|---|
 | Payment notifications kept on the ledger: a post-quantum ciphertext per payment | ERC-8441 alone: an opening per payment | the case the channel improves |
-| Notifications moved off the ledger (Step 1), for example through Signal or MLS | a key source over D, then the note profile (Section 4.2); or the messenger as the key source (Section 5) | proposed |
+| Notifications moved off the ledger (Step 1), for example through Signal or MLS | a key source over D, then the note profile (Section 4.2); or the messenger as the key source (Section 5) | the note profile is specified (ERC-NNNN); the key sources are proposed |
 | A mailbox for a recipient who is offline | D: mailbox | not specified |
 | Spam filter: accept a notification only if its note is on the ledger | D, item 5: an opening delivered again must match its announcement on chain (ERC-PPPP §7) | specified, for openings |
 | A data-availability layer with a fixed expiry | D: blob | requirement only (ERC-PPPP §3, item 6) |
@@ -433,7 +441,8 @@ On the secparam note's properties:
 
 ## 10. How the repository splits
 
-The code and the specification are split (steps 1 and 2 below).
+The code and the specification are split (steps 1 and 2 below),
+and step 3 added SAP's reply stream (ERC-WWWW §9) and the note profile (ERC-NNNN).
 The first draft's sections went here:
 
 | first draft | now |
@@ -464,14 +473,22 @@ Three rows' notes changed, to cite the new sections.
 | V5-02 to V5-06, V5-08, V5-09: memos, the address, the entry | `section-2.json` | ERC-WWWW |
 | V5-01, V5-07: secrets per counter, the window | `section-3.json` | ERC-PPPP, with SAP's label and match test |
 | V5-10 to V5-16: keys, combiner and opening | `section-4.json` | ERC-KKKK |
+| V5-17 to V5-19: the reply stream, its separation from the payment stream, the reply-key rule (step 3) | `section-2.json` | ERC-WWWW §9 |
+| VN-01 to VN-07: note keys, tags, notes, the window and the AEAD's decision (step 3) | `section-5.json` | ERC-NNNN |
+
+Step 3 added these rows and changed none.
+The notes' AEAD is checked against RFC 8452's own vectors, vendored as a second tier-1 file:
+the generator's standard-library AES-256-GCM-SIV (`tools/gcmsiv.py`) on every run,
+and the reference's `aes-gcm-siv` crate in its tests.
 
 The code in `crates/channel` is split this way:
 
 | module | part | holds |
 |---|---|---|
 | `pairwise.rs` | C, the core, ERC-PPPP | `stream_secret`; `Counter`, a sender's counter on one stream; `Window`, a scanner's window on one stream; `SCAN_LOOKAHEAD`; the role tags |
-| `sap.rs` | SAP, `schemeId` 5, ERC-WWWW | the offset and view tag (ERC-WWWW §1); `payment_secret`, which is `stream_secret` under SAP's label; the registry entry (ERC-WWWW §3); `Memo`; `SenderChannel`, `ScannerChannel` and `ScannerChannels`; `Match`; `spend_key` |
-| `scheme3.rs` | B, the ERC-8441 key source, ERC-KKKK | unchanged, apart from its imports |
+| `sap.rs` | SAP, `schemeId` 5, ERC-WWWW | the offset and view tag (ERC-WWWW §1); `Stream`, the payment and reply streams, and `payment_secret`, which is `stream_secret` under SAP's forward label; the registry entry (ERC-WWWW §3); `Memo`; `SenderChannel`, `ScannerChannel` and `ScannerChannels`, each on one stream; `Match`; `spend_key`; `ReplyKeys`, the rule of ERC-WWWW §9 |
+| `notes.rs` | the note profile, ERC-NNNN (step 3) | `Direction`, the two note streams; `note_key` and `note_tag`; `seal` and `open`; `Note`; `NoteSender`, `NoteScanner` and `NoteScanners` |
+| `scheme3.rs` | B, the ERC-8441 key source, ERC-KKKK | unchanged, apart from its imports and the stream a `Match` names |
 
 This differs from the first plan in two places:
 
@@ -480,16 +497,26 @@ This differs from the first plan in two places:
   Each is a channel key and a spending point around the core's `Counter` or `Window`.
 - The registry entry is in `sap`, because the `schemeId` 5 entry is SAP's list of key sources (Section 8).
 
-There is no usage-profile trait yet, because there is one usage profile.
-The note profile (step 3) is where a second one would show what the trait needs.
-The persisted records are byte-for-byte what they were before the split, and a unit test pins them.
+There is still no usage-profile trait.
+With two profiles, what one would abstract is visible:
+both put the core's `Counter` and `Window` around a channel key and a label,
+and differ in the match test (an address against an AEAD), the message (a memo against bytes)
+and what a scanner keeps per candidate (a one-byte view tag against an 8-byte note tag).
+The code they duplicate is the book of open streams, about a hundred lines each,
+which is less than a trait over those three differences would cost.
+A third profile, such as tags (Section 4.3), is where to decide.
+
+Persisted records keep their role tag in the low nibble of their first byte and name the stream in the high one:
+`0x0_` SAP's payment stream, `0x1_` its reply stream, `0x2_` and `0x3_` the two note streams.
+The payment stream's records are byte-for-byte what they were before the split, and a unit test pins them;
+each `from_bytes` refuses another role's or another stream's record.
 
 The steps, in order.
 Each step keeps every existing vector passing.
 
 1. Split the code into core, `sap` and a key-source module, with no change in behaviour. **Done.**
 2. Split the specification the same way, with no change to what it requires. **Done.**
-3. Add SAP's reply stream and the note profile, with new vectors.
+3. Add SAP's reply stream and the note profile, with new vectors. **Done.**
 4. Add a blob-carried ERC-8441 key source, with its detection and recovery paths (Section 6).
 5. Add the commitment-and-URI entry to A and E.
 
@@ -500,12 +527,15 @@ Decided:
 - **One counter and one window per stream** (Section 3.3).
 - **One `k` may serve several usage profiles**, separated by their labels (Section 3.5).
 - **SAP's forward stream keeps its label**, so the V5 vectors stand (Section 3.2).
+- **The reply key travels in a note**, authenticated to the channel, and two different reply keys on one channel stop replies (Section 3.2).
+- **Notes use AES-256-GCM-SIV with a zero nonce**, keyed per counter, so a reused counter shows only equality (Section 4.2).
 
 Open:
 
 1. **A namespace** for key sources and usage profiles outside ERC-5564 (Section 8).
 2. **Sender counter recovery** from the chain, given payments still in flight (Section 3.4).
-3. **Reply streams.** How the initiator's spending key is bound to a channel, and who decides to reveal it (Section 3.2).
+3. **Reply keys and other holders of `k`.** A reply key is authenticated to the channel, not to the initiator.
+   Whether a deployment that refunds large amounts should require a key source that authenticates the initiator (Section 3.2).
 4. **Delegating one stream on its own.** This needs a key per stream, which changes SAP's derivation (Section 3.5).
 5. **ERC-8441's 1634-byte entry.** Whether it moves to a commitment is ERC-8441's decision (Section 7).
 6. **Forward secrecy within a channel.** Against whom it could hold, given that the seed re-derives every channel (Section 9).

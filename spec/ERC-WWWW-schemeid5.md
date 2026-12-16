@@ -8,7 +8,7 @@ status: Draft
 type: Standards Track
 category: ERC
 created: 2026-11-01
-requires: 5564, 6538, 8441, PPPP
+requires: 5564, 6538, 8441, PPPP, NNNN
 ---
 
 ## Abstract
@@ -21,6 +21,8 @@ This ERC specifies `schemeId` 5, stealth payments on an [ERC-PPPP](./eip-PPPP.md
 Once a sender and a recipient share a channel,
 each later payment between them, a memo, announces only ERC-5564's one-byte view tag,
 and costs less gas than a classical announcement.
+The payer pays the recipient on the channel's payment stream,
+and the recipient can pay back on its reply stream, to a key the payer sends it in an [ERC-NNNN](./eip-NNNN.md) note.
 
 The channel is opened by a payment under another scheme, the base scheme,
 under an ERC-PPPP key-source profile for that scheme.
@@ -138,22 +140,29 @@ as well as `k_pairwise` (ERC-PPPP Section 3, item 1).
 The opening is the payment at counter 0,
 and is announced, matched and spent under the base scheme's own rules.
 
-This ERC defines one stream on a channel, the payment stream:
+This ERC defines two streams on a channel:
 
-| label | direction | messages |
-|---|---|---|
-| `"pq-stealth/pairwise-payment/v1"` | initiator to responder | memos, announced under `schemeId` 5 |
+| stream | label | direction | pays |
+|---|---|---|---|
+| payment | `"pq-stealth/pairwise-payment/v1"` | initiator to responder | the responder's `spending_pk`, from the key-source profile |
+| reply | `"pq-stealth/pairwise-payment-reply/v1"` | responder to initiator | the initiator's `reply_pk`, from a reply-key note (Section 9) |
 
-Each later payment from the initiator to the responder, a memo, uses the stream's next counter `i ≥ 1` and the payment secret
+Every channel has a payment stream. The reply stream is OPTIONAL (Section 9).
+Each payment on a stream after the opening, a memo, uses the stream's next counter `i ≥ 1` and the payment secret
 
 ```
-ss_i = s("pq-stealth/pairwise-payment/v1", i)
-     = SHA256("pq-stealth/pairwise-payment/v1" || k_pairwise || u128be(i))    32 B
+ss_i = s(L, i) = SHA256(L || k_pairwise || u128be(i))                          32 B
 ```
 
-and derives its stealth key pair and address from `ss_i` and `spending_pk` as in Section 1.
-Counter 0 is the opening, whose payment secret is the base scheme's own.
-No memo uses counter 0.
+where `L` is the stream's label,
+and derives its stealth key pair and address from `ss_i` and the spending key the stream pays, as in Section 1.
+On the payment stream this is
+
+```
+ss_i = SHA256("pq-stealth/pairwise-payment/v1" || k_pairwise || u128be(i))
+```
+Counter 0 of the payment stream is the opening, whose payment secret is the base scheme's own.
+No memo uses counter 0 on either stream.
 Spending stays secp256k1 ECDSA on an ordinary EOA,
 so it needs no new verifier and no consensus change.
 
@@ -162,12 +171,13 @@ opening, counter 0, under the base scheme b:
   sender    : pay the recipient under b; derive k_pairwise from the payment     (key-source profile of b)
   scanner   : match the payment under b's rules; derive k_pairwise; open the channel
 
-memo, counter i = 1, 2, ...:
+memo on the payment stream, counter i = 1, 2, ...:
   sender    : announce(5, address(ss_i), empty, view_tag(ss_i)); pay the address
   scanner   : for each open channel, compare the view tag, then the address,
               of ss_c for each counter c in the stream's window              (Section 5)
+  recipient : stealth_sk = (spending_sk + H(ss_i)) mod n
 
-recipient : stealth_sk = (spending_sk + H(ss_i)) mod n
+memo on the reply stream: the same, from the responder to the initiator's reply_pk   (Section 9)
 ```
 
 The counter, its encoding, the sender's persistence rules and the scanner's window are ERC-PPPP's (Sections 4 to 7).
@@ -205,8 +215,10 @@ memos under Section 5, and openings under the base scheme and its key-source pro
 
 From an opening the sender keeps the channel as ERC-PPPP Section 5 specifies:
 `k_pairwise`, the recipient's `spending_pk`, and the payment stream's next counter, 1.
+A responder that sends on the reply stream keeps the reply stream's counter, from 1, and `reply_pk` (Section 9).
+Both are memos, announced the same way.
 For each memo it takes the stream's next unused counter `i`, derives `ss_i` (Section 2)
-and `address` from it (Section 1),
+and `address` from it and the spending key the stream pays (Section 1),
 calls ERC-5564 `announce(5, address, ephemeralPubKey, view_tag(ss_i))` with an empty `ephemeralPubKey`,
 and pays `address`.
 The `stealthAddress` argument MUST be `address`, because scanners compare against it.
@@ -227,13 +239,18 @@ unless it already holds that channel (ERC-PPPP Section 7).
 It reports the payment once, under the base scheme, as the base scheme requires,
 and never again for a replay of the same opening.
 
-**Memos.** A memo matches a channel's payment stream at counter `c` in the stream's window (ERC-PPPP Section 6) if
+**Memos.** A scanner keeps a window (ERC-PPPP Section 6) for the payment stream of every channel it opened as responder,
+and for the reply stream of every channel on which it sent a reply key (Section 9).
+A memo matches a stream at counter `c` in the stream's window if
 
 ```
-view_tag(ss_c) == metadata[0]   and   address(spending_pk + H(ss_c)·G) == stealthAddress
+view_tag(ss_c) == metadata[0]   and   address(payee_pk + H(ss_c)·G) == stealthAddress
 ```
 
-On a match the scanner reports the payment `(stealthAddress, ss_c)`, and updates the window as ERC-PPPP Section 6 specifies.
+where `ss_c` is the stream's secret (Section 2) and `payee_pk` the key the stream pays:
+`spending_pk` on the payment stream, `reply_pk` on the reply stream.
+On a match the scanner reports the payment `(stealthAddress, ss_c)` and its stream, and updates the stream's window as ERC-PPPP Section 6 specifies.
+Memos on both streams are announced under `schemeId` 5, so a scanner tries each memo against every window it keeps.
 
 The address comparison decides a match.
 The one-byte view tag only lets a scanner skip the offset,
@@ -252,8 +269,11 @@ A scanner SHOULD deduplicate matches by stealth address.
 ### 6. Recipient
 
 ```
-stealth_sk = (spending_sk + H(ss_i)) mod n
+stealth_sk = (payee_sk + H(ss_i)) mod n
 ```
+
+where `payee_sk` is the secret key of the spending key the stream pays:
+the responder's `spending_sk` on the payment stream, and the initiator's `reply_sk` on the reply stream.
 
 The recipient SHOULD check that `stealth_sk·G` gives the matched address before using the key.
 
@@ -270,7 +290,7 @@ A memo uses ERC-5564's `announce(schemeId, stealthAddress, ephemeralPubKey, meta
 | argument | memo |
 |---|---|
 | `schemeId` | 5 |
-| `stealthAddress` | the address of `ss_i` (Section 2), 20 B |
+| `stealthAddress` | the address of `ss_i` and the stream's payee key (Section 2), 20 B |
 | `ephemeralPubKey` | empty |
 | `metadata` | `view_tag(ss_i)`, then optional ERC-5564 token metadata |
 
@@ -282,7 +302,7 @@ A memo uses ERC-5564's `announce(schemeId, stealthAddress, ephemeralPubKey, meta
    and MUST NOT skip an announcement because `metadata` is longer than one byte.
    These bytes are not bound into any secret,
    so, as under `schemeId` 1, they are the sender's unauthenticated claim.
-4. The counter appears in no field.
+4. The counter appears in no field, and neither does the stream: a reply memo has the same shape as a payment memo.
 
 A scanner MUST skip a `schemeId` 5 announcement whose `ephemeralPubKey` is not empty
 or whose `metadata` is empty (Section 8).
@@ -303,24 +323,49 @@ The registry entry is `registerKeys(5, entry)` (Section 3).
 | opening for a channel already open | skip, with no payment reported (ERC-PPPP Section 7) |
 | opening matched under the base scheme, `stealthAddress` check failed | skip, and no channel is opened (ERC-PPPP Section 3, item 2) |
 | `schemeId` 5 entry empty or malformed | the sender sends no memo (Section 3) |
+| no reply key matched on the channel, or reply keys that differ | the responder sends no reply memo (Section 9) |
 | entry to register not strictly increasing, or containing 0 or 5 | error, at registration |
 | a sender's counter would repeat or reach 2^128 - 1 | error, at the sender (ERC-PPPP Section 5) |
 
-### 9. How the payment stream meets ERC-PPPP Section 8
+### 9. The reply stream
 
-1. **Label and direction.** `"pq-stealth/pairwise-payment/v1"`, from the initiator to the responder.
+The reply stream lets the responder pay the initiator back on the channel, for example a refund.
+It pays `reply_pk`, a secp256k1 spending public key of the initiator, whose secret key is `reply_sk`.
+The key-source profile does not give `reply_pk` to the responder (ERC-PPPP Section 3, item 8),
+so the initiator sends it in an ERC-NNNN reply-key note on the channel's initiator-to-responder note stream.
+
+1. An initiator that sends a reply key MUST scan the channel's reply stream, as Section 5 specifies,
+   for as long as it keeps the channel. Sending a reply key is its consent to be paid on the reply stream.
+2. `reply_pk` SHOULD be a key the initiator uses for this channel alone and registers nowhere:
+   the responder, and anyone else holding `k_pairwise`, learns it.
+3. A responder MUST NOT send a reply memo on a channel until it has matched a reply-key note on that channel.
+4. If a responder has matched reply-key notes on one channel that carry different keys,
+   it MUST NOT send reply memos on that channel, and SHOULD tell its user (Security Considerations).
+   A reply-key note that repeats the key already held changes nothing.
+5. A reply memo is a memo (Section 4) on the reply stream:
+   its secret is `s("pq-stealth/pairwise-payment-reply/v1", i)` and it pays `reply_pk`.
+
+The reply stream needs no registry entry: the initiator's consent is its reply key.
+The responder sends on the reply stream and scans the payment stream, and the initiator the reverse;
+the two labels give the two streams different secrets, so neither party's own payments match its own windows (ERC-PPPP Section 7).
+
+### 10. How the payment streams meet ERC-PPPP Section 8
+
+1. **Label and direction.** `"pq-stealth/pairwise-payment/v1"`, from the initiator to the responder,
+   and `"pq-stealth/pairwise-payment-reply/v1"`, from the responder to the initiator.
 2. **Use of the secret.** `ss_i` is the payment secret of the memo at counter `i` (Section 2).
-3. **Match test.** The announced `stealthAddress` equals the address derived from `ss_c` and `spending_pk`.
+3. **Match test.** The announced `stealthAddress` equals the address derived from `ss_c` and the stream's payee key.
    The one-byte view tag selects candidates and decides nothing (Section 5).
 4. **Repeated counter.** It repeats the stealth address, linking two payments and putting both on one key (Section 4).
 5. **Lost channel key.** Whoever holds `k_pairwise` can link every memo on the channel and derive its payment secret,
-   and, with any one of its one-time keys, the recipient's spending key (Section 6).
+   and, with any one of its one-time keys, the payee's spending key (Section 6).
    A key-source profile used with this stream MUST state its strength (ERC-PPPP Section 3, item 7);
    ERC-KKKK's holds against a quantum adversary as long as ML-KEM-1024 does.
 6. **Wire format and delivery.** An ERC-5564 announcement under `schemeId` 5 (Section 7),
    kept as the chain's history is, authenticated by the address comparison,
    and showing observers that a memo was sent, when, and from which account (Security Considerations).
-7. **Other inputs.** The responder's `spending_pk` under the base scheme, which the key-source profile gives (Section 2).
+7. **Other inputs.** On the payment stream, the responder's `spending_pk` under the base scheme, which the key-source profile gives (Section 2).
+   On the reply stream, the initiator's `reply_pk`, from a reply-key note (Section 9).
 8. **Duplicates.** By stealth address (Section 5), and by the window's matched counters (ERC-PPPP Section 6).
 
 ## Rationale
@@ -342,6 +387,18 @@ Giving counter 0 a second secret derived from `k_pairwise` would put two address
 or make the opening's address a function of the channel key,
 which the base scheme does not compute.
 Memos therefore start at counter 1, and counter 0 names the opening, as ERC-PPPP Section 4 requires of every stream.
+
+### Why the reply stream has its own label, and its key comes in a note
+
+A refund on the payment stream's label would be derived from the same secrets as the payments it refunds,
+and a wallet could not tell its own outgoing payments from incoming ones.
+A second label gives the reply stream its own secrets, counter and window.
+Its payee key cannot come from the key source:
+an ERC-8441 opening tells the recipient nothing about who sent it,
+and the payer may not be registered anywhere.
+So the payer sends the key under the channel, in an ERC-NNNN note,
+and sending it is also how the payer says it will scan the reply stream.
+A payer that does not want to be paid back sends no reply key, and reveals nothing.
 
 ### Why discovery is a list of base schemes
 
@@ -463,7 +520,7 @@ and, where a mistake is likely, the wrong output it distinguishes.
 | file | rows | what it pins |
 |---|---|---|
 | [`vectors/section-1.json`](../assets/eip-WWWW/vectors/section-1.json) | 6 | Section 1: the offset, its range check, byte order and the view tag |
-| [`vectors/section-2.json`](../assets/eip-WWWW/vectors/section-2.json) | 7 | Sections 2 to 7: memos, their stealth keys and wire shape, the address as the deciding test, and the discovery entry |
+| [`vectors/section-2.json`](../assets/eip-WWWW/vectors/section-2.json) | 10 | Sections 2 to 9: memos, their stealth keys and wire shape, the address as the deciding test, the discovery entry, and the reply stream |
 
 ERC-PPPP's `section-3.json` pins the payment stream's secrets (V5-01) and the window (V5-07),
 and ERC-KKKK's `section-4.json` the `schemeId` 3 key source (V5-10 to V5-16).
@@ -477,8 +534,9 @@ Two conventions apply to the vectors:
 No findable `ss` produces a `base` that is 0 or at least `n`,
 so V1-03 and V1-04 supply `base` directly.
 - **The rows start from a channel.**
-V5-02 to V5-08 take ERC-KKKK V5-12's `k_pairwise` and V5-10's `spending_pk`,
+V5-02 to V5-08 and V5-17 to V5-19 take ERC-KKKK V5-12's `k_pairwise` and V5-10's `spending_pk`,
 so memos are pinned independently of any key exchange.
+The reply rows add an initiator's `reply_pk`.
 
 One vector from `section-2.json`:
 
@@ -568,6 +626,19 @@ and so does a leaked one-time key together with its channel key.
 A leaked one-time key alone yields nothing.
 This follows from ERC-5564's additive derivation.
 A key-source profile keeps the opening's own payment secret from giving the channel key (ERC-PPPP Section 3, item 3).
+
+### Reply keys are authenticated to the channel
+
+A reply-key note opens for anyone who holds `k_pairwise` (ERC-NNNN, Security Considerations),
+so whoever holds the channel key can send one.
+With ERC-KKKK's key source that includes anyone holding the responder's tracking key, such as a delegated scanning service.
+If such a holder sends a reply key before the initiator does, and the initiator sends none,
+the responder's reply memos pay the holder.
+If both send one, the keys differ and Section 9 stops the reply stream.
+A responder whose channel keys others may hold SHOULD confirm a reply key by other means before a reply of consequence.
+
+A reply key also identifies the initiator to anyone who has seen `reply_pk` elsewhere, which is why Section 9 asks for a key used on one channel only.
+Reply memos look like payment memos on chain, so an observer cannot tell a refund from a payment.
 
 ### Sender state
 
