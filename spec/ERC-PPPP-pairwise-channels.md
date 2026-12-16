@@ -25,7 +25,8 @@ This ERC states what each kind of profile has to guarantee.
 [ERC-KKKK](./eip-KKKK.md) specifies a key-source profile for [ERC-8441](./eip-8441.md)'s `schemeId` 3,
 [ERC-WWWW](./eip-WWWW.md) a usage profile, [ERC-5564](./eip-5564.md)'s `schemeId` 5, for stealth payments,
 [ERC-NNNN](./eip-NNNN.md) a usage profile for encrypted notes,
-and [ERC-BBBB](./eip-BBBB.md) a delivery mechanism that carries ERC-KKKK's openings in blobs.
+[ERC-BBBB](./eip-BBBB.md) a delivery mechanism that carries ERC-KKKK's openings in blobs,
+and [ERC-DDDD](./eip-DDDD.md) a registry entry that tells a sender which of these a recipient accepts.
 
 ## Motivation
 
@@ -251,6 +252,7 @@ A usage profile specifies, for each of its streams:
 
 ERC-WWWW specifies the usage profile of ERC-5564 `schemeId` 5, stealth payments,
 and ERC-NNNN the usage profile of encrypted notes.
+A recipient's ERC-DDDD descriptor lists, as suites, the usage profiles it accepts on each key source's channels.
 
 ### 9. Delivery
 
@@ -264,6 +266,7 @@ A profile that specifies one MUST state:
 
 A receiving party MUST accept a delivered opening only if it authenticates under its key-source profile (Section 3, item 2).
 ERC-BBBB specifies blob delivery for ERC-KKKK's openings, and states these three items for it.
+A recipient's ERC-DDDD descriptor lists the mechanisms it reads each key source's openings from.
 
 ### 10. Errors and skips
 

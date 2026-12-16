@@ -1356,3 +1356,333 @@ fn a_verified_blob_decides_every_announcement_that_names_it() {
         blob::admit_verified_blob(&mut book, &mut unresolved, &scanner, &vh, &data[1..]).is_empty()
     );
 }
+
+// ------------------------------------------------------------------------------------------
+// Descriptors, ERC-DDDD
+// ------------------------------------------------------------------------------------------
+
+use super::descriptor::{self, Descriptor, Entry, Invalid, KeySource, Mechanism, Profile, Record};
+
+/// SAP and the blob form on ERC-8441's channels, with the fixture's keys.
+fn published(meta: &MetaAddress) -> Descriptor {
+    Descriptor::new([
+        Record::keys(KeySource::SCHEME_3, &meta.to_bytes()),
+        Record::delivery(KeySource::SCHEME_3, Mechanism::BLOB),
+        Record::suite(KeySource::SCHEME_3, Profile::SAP),
+    ])
+    .unwrap()
+}
+
+/// `type ‖ u16be(len) ‖ value`.
+fn raw_record(kind: u8, value: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(value.len()).unwrap();
+    [&[kind][..], &len.to_be_bytes(), value].concat()
+}
+
+#[test]
+fn a_descriptor_encodes_its_records_in_increasing_byte_order() {
+    let (meta, ..) = fixture();
+    let d = published(&meta);
+    let bytes = d.to_bytes();
+    let suite = raw_record(descriptor::SUITE, &[0, 3, 0, 5]);
+    let keys = raw_record(descriptor::KEYS, &[&[0, 3][..], &meta.to_bytes()].concat());
+    let delivery = raw_record(descriptor::DELIVERY, &[0, 3, 0, 1]);
+    assert_eq!(
+        bytes,
+        [&[descriptor::FORMAT][..], &suite, &keys, &delivery].concat()
+    );
+    assert_eq!(bytes.len(), 1 + 7 + 3 + 2 + scheme3::META_ADDRESS_BYTES + 7);
+    assert_eq!(Descriptor::from_bytes(&bytes).unwrap(), d);
+    assert_eq!(d.commitment(), descriptor::commitment(&bytes));
+    // The order records are given in does not matter; the encoding is canonical.
+    let reordered = Descriptor::new(d.records().iter().rev().cloned()).unwrap();
+    assert_eq!(reordered.to_bytes(), bytes);
+    // Out of order on the wire is malformed, not re-sorted.
+    let swapped = [&[descriptor::FORMAT][..], &keys, &suite, &delivery].concat();
+    assert_eq!(Descriptor::from_bytes(&swapped), Err(Invalid::Malformed));
+}
+
+#[test]
+fn a_descriptor_answers_what_it_lists_and_nothing_else() {
+    let (meta, ..) = fixture();
+    let d = published(&meta);
+    assert!(d.accepts(KeySource::SCHEME_3, Profile::SAP));
+    assert!(!d.accepts(KeySource::SCHEME_3, Profile::NOTES));
+    assert!(!d.accepts(KeySource::of_scheme(1), Profile::SAP));
+    assert!(d.delivers(KeySource::SCHEME_3, Mechanism::BLOB));
+    assert!(!d.delivers(KeySource::of_scheme(1), Mechanism::BLOB));
+    assert_eq!(
+        d.keys(KeySource::SCHEME_3),
+        Some(meta.to_bytes().as_slice())
+    );
+    assert_eq!(d.keys(KeySource::of_scheme(1)), None);
+    assert_eq!(d.meta_address(), Some(meta));
+    // A descriptor with no records is well formed and accepts nothing.
+    let empty = Descriptor::from_bytes(&[descriptor::FORMAT]).unwrap();
+    assert!(empty.records().is_empty() && !empty.accepts(KeySource::SCHEME_3, Profile::SAP));
+}
+
+#[test]
+fn the_list_form_reads_as_the_descriptor_of_its_suites() {
+    let list = registry_entry(&[1, 3]).unwrap();
+    let from_list = descriptor::read(&list, []).unwrap();
+    let suites = Descriptor::new([
+        Record::suite(KeySource::of_scheme(1), Profile::SAP),
+        Record::suite(KeySource::SCHEME_3, Profile::SAP),
+    ])
+    .unwrap();
+    assert_eq!(from_list, suites);
+    assert_eq!(Entry::parse(&list), Ok(Entry::List(&list)));
+    for base in [1u64, 3] {
+        assert_eq!(
+            accepts_memos(&list, base),
+            from_list.accepts(
+                KeySource::of_scheme(u8::try_from(base).unwrap()),
+                Profile::SAP
+            )
+        );
+    }
+    assert!(from_list.keys(KeySource::SCHEME_3).is_none());
+    assert!(!from_list.delivers(KeySource::SCHEME_3, Mechanism::BLOB));
+    for malformed in [&[][..], &[3, 1], &[3, 3], &[5], &[3, 5]] {
+        assert_eq!(descriptor::read(malformed, []), Err(Invalid::Malformed));
+    }
+}
+
+#[test]
+fn the_descriptor_form_of_the_entry() {
+    let (meta, ..) = fixture();
+    let bytes = published(&meta).to_bytes();
+    let bare = descriptor::entry(&bytes, "").unwrap();
+    assert_eq!(bare.len(), descriptor::ENTRY_HEADER_BYTES);
+    assert_eq!(&bare[..2], &[0x00, 0x01]);
+    assert_eq!(bare[2..], descriptor::commitment(&bytes));
+    let uri = "https://example.org/d";
+    let located = descriptor::entry(&bytes, uri).unwrap();
+    assert_eq!(located, [bare.as_slice(), uri.as_bytes()].concat());
+    assert_eq!(
+        Entry::parse(&located),
+        Ok(Entry::Committed {
+            commitment: descriptor::commitment(&bytes),
+            uri
+        })
+    );
+    // The list form reads the descriptor form as malformed, so a sender that knows only the
+    // list form sends no memo.
+    assert_eq!(base_schemes(&located), None);
+    assert!(!accepts_memos(&located, 3));
+
+    let longest = "a".repeat(descriptor::MAX_URI_BYTES);
+    assert!(descriptor::entry(&bytes, &longest).is_ok());
+    for bad in [
+        &*"a".repeat(descriptor::MAX_URI_BYTES + 1),
+        "a b",
+        "caf\u{e9}",
+        "a\u{7f}",
+    ] {
+        assert_eq!(
+            descriptor::entry(&bytes, bad),
+            Err(Error::Malformed),
+            "{bad:?}"
+        );
+        let raw = [bare.as_slice(), bad.as_bytes()].concat();
+        assert_eq!(Entry::parse(&raw), Err(Invalid::Malformed), "{bad:?}");
+    }
+    assert_eq!(Entry::parse(&bare[..33]), Err(Invalid::Malformed));
+    assert_eq!(Entry::parse(&[0x00]), Err(Invalid::Malformed));
+    let mut next = bare.clone();
+    next[1] = 0x02;
+    assert_eq!(Entry::parse(&next), Err(Invalid::Unsupported));
+    // An entry is refused for a descriptor this implementation would not read in full.
+    assert_eq!(
+        descriptor::entry(&[0x01, 0x04, 0, 0], ""),
+        Err(Error::Malformed)
+    );
+}
+
+#[test]
+fn a_sender_reads_only_the_committed_copy() {
+    let (meta, ..) = fixture();
+    let bytes = published(&meta).to_bytes();
+    let entry = descriptor::entry(&bytes, "").unwrap();
+    let other = Descriptor::new([Record::suite(KeySource::SCHEME_3, Profile::SAP)])
+        .unwrap()
+        .to_bytes();
+    assert_eq!(descriptor::read(&entry, []), Err(Invalid::NotCommitted));
+    assert_eq!(
+        descriptor::read(&entry, [other.as_slice()]),
+        Err(Invalid::NotCommitted)
+    );
+    let read = descriptor::read(&entry, [other.as_slice(), bytes.as_slice()]).unwrap();
+    assert_eq!(read.meta_address(), Some(meta));
+    let c = descriptor::commitment(&bytes);
+    assert_eq!(Descriptor::verified(&c, &other), Err(Invalid::NotCommitted));
+    // A committed descriptor that is malformed is still refused.
+    let broken = [descriptor::FORMAT, descriptor::SUITE, 0, 4, 0, 0, 0, 5];
+    let entry = [&[0x00, 0x01][..], &descriptor::commitment(&broken)].concat();
+    assert_eq!(
+        descriptor::read(&entry, [&broken[..]]),
+        Err(Invalid::Malformed)
+    );
+}
+
+#[test]
+fn descriptor_reading_rules() {
+    let (meta, ..) = fixture();
+    let fmt = descriptor::FORMAT;
+    let suite = raw_record(descriptor::SUITE, &[0, 3, 0, 5]);
+    let with = |records: &[&[u8]]| -> Vec<u8> {
+        let mut out = vec![fmt];
+        records.iter().for_each(|r| out.extend_from_slice(r));
+        out
+    };
+    let meta_bytes = meta.to_bytes();
+    let mut off_curve = meta_bytes.clone();
+    off_curve[1..33].fill(0xff);
+    let keys = |source: u16, k: &[u8]| {
+        raw_record(descriptor::KEYS, &[&source.to_be_bytes()[..], k].concat())
+    };
+    let cases: Vec<(&str, Vec<u8>, Result<(), Invalid>)> = vec![
+        ("empty", vec![], Err(Invalid::Malformed)),
+        ("format 2", vec![0x02], Err(Invalid::Unsupported)),
+        (
+            "truncated header",
+            [with(&[&suite]), vec![0x01, 0x00]].concat(),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "value overruns",
+            with(&[&[0x01, 0x00, 0x05, 0, 3, 0, 5]]),
+            Err(Invalid::Malformed),
+        ),
+        ("repeated", with(&[&suite, &suite]), Err(Invalid::Malformed)),
+        (
+            "suite of 5 bytes",
+            with(&[&raw_record(descriptor::SUITE, &[0, 3, 0, 5, 0])]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "source 0",
+            with(&[&raw_record(descriptor::SUITE, &[0, 0, 0, 5])]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "source 5",
+            with(&[&raw_record(descriptor::SUITE, &[0, 5, 0, 5])]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "profile 0",
+            with(&[&raw_record(descriptor::SUITE, &[0, 3, 0, 0])]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "mechanism 0",
+            with(&[&raw_record(descriptor::DELIVERY, &[0, 3, 0, 0])]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "unknown profile",
+            with(&[&raw_record(descriptor::SUITE, &[0, 3, 0x7f, 0x7f])]),
+            Ok(()),
+        ),
+        (
+            "unknown mechanism",
+            with(&[&raw_record(descriptor::DELIVERY, &[0, 3, 0, 9])]),
+            Ok(()),
+        ),
+        (
+            "keys short",
+            with(&[&keys(3, &meta_bytes[1..])]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "keys off curve",
+            with(&[&keys(3, &off_curve)]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "keys empty",
+            with(&[&keys(0x0100, &[])]),
+            Err(Invalid::Malformed),
+        ),
+        ("keys unread", with(&[&keys(0x0100, &[0xaa; 40])]), Ok(())),
+        (
+            "keys twice",
+            with(&[&keys(0x0100, &[0xaa]), &keys(0x0100, &[0xbb])]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "critical 0x04",
+            with(&[&suite, &raw_record(0x04, &[])]),
+            Err(Invalid::Unsupported),
+        ),
+        (
+            "critical 0x00",
+            with(&[&raw_record(0x00, &[]), &suite]),
+            Err(Invalid::Unsupported),
+        ),
+        (
+            "skippable 0x80",
+            with(&[&suite, &raw_record(0x80, &[1, 2, 3])]),
+            Ok(()),
+        ),
+        (
+            "too long",
+            with(&[&raw_record(
+                0x80,
+                &vec![0; descriptor::MAX_DESCRIPTOR_BYTES - 3],
+            )]),
+            Err(Invalid::Malformed),
+        ),
+        (
+            "longest",
+            with(&[&raw_record(
+                0x80,
+                &vec![0; descriptor::MAX_DESCRIPTOR_BYTES - 4],
+            )]),
+            Ok(()),
+        ),
+    ];
+    for (name, bytes, expect) in cases {
+        let got = Descriptor::from_bytes(&bytes);
+        assert_eq!(got.as_ref().map(|_| ()).map_err(|e| *e), expect, "{name}");
+        if let Ok(d) = got {
+            assert_eq!(d.to_bytes(), bytes, "{name}: re-encodes byte for byte");
+        }
+    }
+    // A record a reader skips changes the commitment but nothing a sender decides.
+    let plain = Descriptor::from_bytes(&with(&[&suite])).unwrap();
+    let extra = Descriptor::from_bytes(&with(&[&suite, &raw_record(0x80, &[1])])).unwrap();
+    assert_ne!(plain.commitment(), extra.commitment());
+    assert!(extra.accepts(KeySource::SCHEME_3, Profile::SAP));
+    // The builder refuses what the reader would.
+    assert!(
+        Descriptor::new([Record {
+            kind: 0x04,
+            value: vec![]
+        }])
+        .is_err()
+    );
+    assert!(Descriptor::new(vec![Record::suite(KeySource::SCHEME_3, Profile::SAP); 2]).is_err());
+    assert!(Descriptor::new([Record::keys(KeySource::SCHEME_3, &off_curve)]).is_err());
+}
+
+#[test]
+fn a_descriptors_keys_open_the_same_channel_as_the_registration() {
+    let (meta, _, scanner, ..) = fixture();
+    let read = descriptor::read(
+        &descriptor::entry(&published(&meta).to_bytes(), "").unwrap(),
+        [published(&meta).to_bytes().as_slice()],
+    )
+    .unwrap();
+    let from_descriptor = read.meta_address().unwrap();
+    let (a, _) = scheme3::open(&from_descriptor, &[0x33; 64]).unwrap();
+    let (b, _) = scheme3::open(&meta, &[0x33; 64]).unwrap();
+    assert_eq!(a.to_bytes(), b.to_bytes());
+    let mut book = ScannerChannels::default();
+    assert_eq!(
+        scheme3::admit(&mut book, &scanner, &a).map(|m| m.counter),
+        Some(0)
+    );
+}

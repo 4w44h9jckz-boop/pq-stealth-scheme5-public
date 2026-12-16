@@ -10,8 +10,10 @@ transactions, then reading receipt `gasUsed`.
   form's versioned hash is a placeholder, and no blob is sent: its rows are the announcement's
   gas alone, and blob gas is not measured
 - `registration`: first `registerKeys` on the canonical ERC-6538 registry, one fresh
-  registrant per row: the classical reference, the recipient's schemeId 3 meta-address, and
-  its one-byte schemeId 5 entry
+  registrant per row: the classical reference, the recipient's schemeId 3 meta-address, its
+  one-byte schemeId 5 entry, and the same recipient's 34-byte entry in ERC-DDDD's descriptor
+  form, alone and with an `ipfs://` URI of the descriptor. The descriptor itself is the
+  fixture's, and stays off chain
 - `payment`: announce, fund the stealth address, spend with the derived key, for the
   opening (schemeId 3, counter 0) and for the memo (schemeId 5, counter 1)
 

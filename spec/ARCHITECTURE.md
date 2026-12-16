@@ -2,13 +2,14 @@
 
 This note is not normative.
 It describes how the draft splits into modules.
-The specification is five documents, and nothing here changes what they require:
+The specification is six documents, and nothing here changes what they require:
 
 - [ERC-PPPP](./ERC-PPPP-pairwise-channels.md), pairwise channels: the core, C;
 - [ERC-WWWW](./ERC-WWWW-schemeid5.md), stealth payments on pairwise channels: the SAP usage profile, `schemeId` 5, with its reply stream;
 - [ERC-KKKK](./ERC-KKKK-erc8441-channel-keys.md), pairwise channel keys from ERC-8441 payments: a key-source profile, B;
 - [ERC-NNNN](./ERC-NNNN-channel-notes.md), encrypted notes on pairwise channels: a second usage profile;
-- [ERC-BBBB](./ERC-BBBB-erc8441-blob-delivery.md), blob delivery for ERC-8441 payments: a delivery mechanism, D, for ERC-KKKK's openings.
+- [ERC-BBBB](./ERC-BBBB-erc8441-blob-delivery.md), blob delivery for ERC-8441 payments: a delivery mechanism, D, for ERC-KKKK's openings;
+- [ERC-DDDD](./ERC-DDDD-channel-descriptors.md), channel descriptors: the registry, A, and the suites, E.
 
 A section number such as ERC-PPPP §7 refers to that document, and "Section 3.2" to this note.
 Where this note proposes something the specification does not say, it marks it **proposed**.
@@ -21,7 +22,7 @@ The first draft put five concerns under `schemeId` 5, in one document:
 - **The channel's state.** The counter, the window, and persistence, now ERC-PPPP §4 to §7.
 - **What each counter's secret is for.** An ERC-5564 stealth payment, now ERC-WWWW §1, §2, §6 and §7.
 - **How messages reach the recipient.** ERC-5564 event logs (ERC-WWWW §7, and ERC-KKKK's Rationale, "Ciphertext transport, re-delivery and key rotation").
-- **Discovery.** The ERC-6538 entry, now ERC-WWWW §3.
+- **Discovery.** The ERC-6538 entry, now ERC-WWWW §3, and its descriptor form, ERC-DDDD.
 
 They change for different reasons:
 
@@ -57,12 +58,12 @@ That is the aim of this split.
 
 | module | owns | in the specification |
 |---|---|---|
-| A, registry, retrieval and rotation | the recipient's keys; where they are published; how a sender fetches and checks them; rotation; delegation | ERC-8441's ERC-6538 entry under `schemeId` 3; ERC-KKKK's Rationale, "Viewing-key rotation and delegation" |
+| A, registry, retrieval and rotation | the recipient's keys; where they are published; how a sender fetches and checks them; rotation; delegation | ERC-8441's ERC-6538 entry under `schemeId` 3; ERC-DDDD, a commitment to a descriptor that can carry the keys; ERC-KKKK's Rationale, "Viewing-key rotation and delegation" |
 | B, key-source profiles (the PKE handshake) | `k`, the two roles, recovery of `k` | ERC-PPPP §3 (the requirements); ERC-KKKK (the `schemeId` 3 profile) |
 | C, core (the symmetric pairwise state) | streams, counters, windows, state, backup | ERC-PPPP §2 and §4 to §7 |
 | usage profiles | what a stream secret is for, the match test, the wire format, what a reused counter costs | ERC-PPPP §8 (the requirements); SAP only: ERC-WWWW |
 | D, delivery | carrying messages for B and for the usage profiles | ERC-5564 logs; ERC-BBBB, blobs for ERC-KKKK's openings; ERC-PPPP §3 item 6, §7 ("Re-delivery") and §9 |
-| E, suite registry | which key sources and usage profiles a recipient accepts | ERC-WWWW §3: the `schemeId` 5 entry lists key sources; SAP is implied |
+| E, suite registry | which key sources, usage profiles and delivery mechanisms a recipient accepts | ERC-WWWW §3: the `schemeId` 5 entry lists key sources, and SAP is implied; ERC-DDDD: SUITE and DELIVERY records in a descriptor |
 
 A stealth address protocol (SAP) is one usage profile.
 `schemeId` 5 names that profile, not the core.
@@ -352,36 +353,35 @@ The registry states where the recipient's keys are published,
 how a sender fetches and checks them, how they rotate, and what a fetch reveals.
 
 **The entry on chain.**
-These are first registrations against the pinned ERC-6538 runtime under Prague rules:
+ERC-DDDD gives the `schemeId` 5 entry a second form, `0x00 ‖ 0x01 ‖ SHA256(descriptor) ‖ uri`.
+The descriptor, kept off chain, lists suites and delivery mechanisms, and can carry a key source's keys in a KEYS record.
+These are first registrations against the pinned ERC-6538 runtime under Prague rules, on the reference's recipient (`harness/registration`):
 
-<!-- gas-external: one-off probe on the harness's Anvil setup, Prague rules, all-nonzero payloads; not in harness/ -->
 | entry under ERC-6538 | bytes | first registration, gas |
 |---|---|---|
-| a list of base scheme ids, as the `schemeId` 5 entry is today | 1 | 47181 |
-| a version byte and a SHA-256 commitment to the keys | 33 | 92339 |
-| the same, and a 66-character URI | 99 | 138281 |
-| ERC-8441's meta-address inline | 1634 | 1240319 |
+| a list of base scheme ids, as the `schemeId` 5 entry is in ERC-WWWW | 1 | 47181 |
+| ERC-DDDD's descriptor form, a commitment to a descriptor that holds the keys | 34 | 92339 |
+| the same, and a 66-character `ipfs://` URI | 100 | 138281 |
+| ERC-8441's meta-address inline, under `schemeId` 3 | 1634 | 1240259 |
 
-These come from a one-off probe on the harness's Anvil setup, with payloads of non-zero bytes.
-The probe is not in `harness/`.
-The 1-byte row equals the committed `schemeId` 5 receipt.
-The 1634-byte row is 60 gas above the committed receipt for a real meta-address, which has some zero bytes.
-
-**A commitment and a URI** (**proposed**).
-A sender fetches the keys from anywhere and checks them against the commitment.
-So whoever hosts the keys can withhold them but cannot substitute them.
+**A commitment and a URI** (ERC-DDDD).
+A sender fetches the descriptor from anywhere and checks it against the commitment.
+So whoever hosts it can withhold it but cannot substitute it.
 This is the secparam note's self-certifying descriptor `H3(desc)`,
 except that the commitment sits in a registry entry keyed by the registrant's account, not in the address itself.
+The URI is a hint: the commitment is a plain SHA-256, so a content-addressed store can serve the descriptor by it.
 
 The saving moves cost from storage to retrieval:
 
-- **Availability.** The keys depend on the host being up.
+- **Availability.** The keys depend on some copy being obtainable.
+  A sender with no committed copy acts as on no entry (ERC-DDDD §6), so withholding costs the recipient its memos and, if its only keys are in the descriptor, its payments from that sender.
 - **Privacy.** The host learns who fetches whose keys.
-  The secparam note's options apply: PIR, a TEE, or downloading every entry.
+  The secparam note's options apply: PIR, a TEE, or downloading every descriptor, which the public commitments make possible.
+  ERC-DDDD states them and specifies none.
 
-Shrinking ERC-8441's own 1634-byte entry is ERC-8441's decision, or a new `schemeId`'s.
-This module is where it would be made.
-A descriptor can also name a recipient's mailbox, for usage profiles that deliver off chain.
+ERC-8441's own 1634-byte entry is unchanged: a recipient that keeps its keys in a descriptor can be paid only by senders that read descriptors.
+Moving ERC-8441's registration itself to a commitment is ERC-8441's decision.
+A descriptor can also name a recipient's mailbox, for usage profiles that deliver off chain, in a record type a reader may skip (ERC-DDDD's Rationale); none is defined.
 Names such as ENS names or `user@domain` are a way to look up the same descriptor.
 
 **Rotation.**
@@ -403,19 +403,24 @@ Names such as ENS names or `user@domain` are a way to look up the same descripto
 
 ## 8. E: suite registry
 
-Today, `registerKeys(5, entry)` lists the key sources from which the recipient opens channels,
+In its list form, `registerKeys(5, entry)` lists the key sources from which the recipient opens channels,
 and `schemeId` 5 implies the SAP usage (ERC-WWWW §3).
+In its descriptor form (ERC-DDDD), the entry commits to SUITE records, each a key source and a usage profile.
 The contract stays as ERC-WWWW §3 states it: a sender MUST NOT start a stream that the recipient does not accept.
 
-- **Keep the `schemeId` 5 entry as SAP's list of key sources.**
+- **Keep the list form as SAP's list of key sources.**
   Its one-byte ids are ERC-5564 `schemeId`s.
-  That works for key sources that are ERC-5564 schemes, 1 and 3, and no others.
-- **Key sources and usage profiles without a `schemeId` need another namespace** (**open**).
-  This covers the messenger exporter, pq-envelope, notes and tags.
-  The recommendation is to list them in the descriptor (Section 7), which needs a version byte anyway,
-  rather than under an invented `schemeId` in ERC-6538.
+  That works for key sources that are ERC-5564 schemes, 1 and 3, and no others,
+  and a list reads as the descriptor of SUITE records of SAP on each (ERC-DDDD §6).
+- **Key sources and usage profiles without a `schemeId` get identifiers in the descriptor** (ERC-DDDD §5).
+  Below `0x0100` an identifier is the ERC-5564 `schemeId` of the same value, so the list form maps to SUITE records with no table.
+  From `0x0100` identifiers are for key sources and usage profiles that are not ERC-5564 schemes:
+  ERC-DDDD assigns `0x0100` to notes, and leaves the messenger exporter, pq-envelope and tags unassigned.
+- **Delivery mechanisms are listed per key source** (ERC-DDDD §4).
+  A DELIVERY record of key source 3 and mechanism 1 is ERC-BBBB's opt-in.
 - **A suite is a pair of a key source and a usage profile.**
-  A pair is acceptable only if the key source's recoverability meets what the usage profile needs.
+  A pair is acceptable only if the key source's recoverability meets what the usage profile needs,
+  and ERC-DDDD §7 makes that a rule for the SUITE records a recipient lists.
   SAP needs a recoverable `k` (Section 4.1).
   So a messenger exporter paired with SAP also needs a backup of `k` (Section 3.4).
 
@@ -429,9 +434,9 @@ The contract stays as ERC-WWWW §3 states it: a sender MUST NOT start a stream t
 | Spam filter: accept a notification only if its note is on the ledger | D, item 5: an opening delivered again must match its announcement on chain (ERC-PPPP §7) | specified, for openings |
 | A data-availability layer with a fixed expiry | D: blob | specified for ERC-8441 openings (ERC-BBBB) |
 | Discovery with no registry: hand over the address and a contact | A: a meta-address passed out of band | allowed |
-| A registry mapping an address to a channel descriptor | A: the ERC-6538 entry; a commitment and URI (Section 7) | today's entry is specified; the commitment is proposed |
-| Self-certifying addresses `(H1(msk, skaddr), H3(desc))` | A: the commitment, held in the registry entry, not the address | partial |
-| PIR, a TEE, or downloading the registry | A: retrieval | not addressed |
+| A registry mapping an address to a channel descriptor | A: the ERC-6538 entry; a commitment and URI (Section 7) | specified (ERC-DDDD) |
+| Self-certifying addresses `(H1(msk, skaddr), H3(desc))` | A: the commitment, held in the registry entry, not the address (ERC-DDDD) | partial |
+| PIR, a TEE, or downloading the registry | A: retrieval | stated as options, not specified (ERC-DDDD's Security Considerations) |
 | Names such as `user@domain` | A: a way to look up the descriptor | not addressed |
 | Unclaimed notes: expiry and reclaim | no equivalent: an ERC-5564 payment sits at its address, and the payer cannot take it back. The sender keeps an opening's data to deliver it again (ERC-PPPP §7) | different by design |
 | Backup: ciphertexts the owner writes to itself under seed-derived keys | C: the self key source with the note profile (Section 3.4) | proposed |
@@ -459,7 +464,8 @@ On the secparam note's properties:
 
 The code and the specification are split (steps 1 and 2 below),
 step 3 added SAP's reply stream (ERC-WWWW §9) and the note profile (ERC-NNNN),
-and step 4 added blob delivery for ERC-8441's openings (ERC-BBBB).
+step 4 added blob delivery for ERC-8441's openings (ERC-BBBB),
+and step 5 added the descriptor form of the `schemeId` 5 entry (ERC-DDDD).
 The first draft's sections went here:
 
 | first draft | now |
@@ -493,8 +499,9 @@ Three rows' notes changed, to cite the new sections.
 | V5-17 to V5-19: the reply stream, its separation from the payment stream, the reply-key rule (step 3) | `section-2.json` | ERC-WWWW §9 |
 | VN-01 to VN-07: note keys, tags, notes, the window and the AEAD's decision (step 3) | `section-5.json` | ERC-NNNN |
 | VB-01 to VB-05: the blob layout, the blob form, which form an announcement is, the scanner, and recovery (step 4) | `section-6.json` | ERC-BBBB |
+| VD-01 to VD-04: the descriptor and the entry, the two forms, what a reader refuses, and what a sender reads (step 5) | `section-7.json` | ERC-DDDD |
 
-Steps 3 and 4 added rows and changed none.
+Steps 3 to 5 added rows and changed none.
 The notes' AEAD is checked against RFC 8452's own vectors, vendored as a second tier-1 file:
 the generator's standard-library AES-256-GCM-SIV (`tools/gcmsiv.py`) on every run,
 and the reference's `aes-gcm-siv` crate in its tests.
@@ -508,6 +515,7 @@ The code in `crates/channel` is split this way:
 | `notes.rs` | the note profile, ERC-NNNN (step 3) | `Direction`, the two note streams; `note_key` and `note_tag`; `seal` and `open`; `Note`; `NoteSender`, `NoteScanner` and `NoteScanners` |
 | `scheme3.rs` | B, the ERC-8441 key source, ERC-KKKK | unchanged, apart from its imports, the stream a `Match` names, and `authenticate`: §6's match without the book (step 4) |
 | `blob.rs` | D, blob delivery for ERC-8441 openings, ERC-BBBB (step 4) | the layout (`place`, `ct_at`); the blob form, `Announcement`; `admit` for a blob read, absent or unobtainable; `UnresolvedOpenings` and the three ways to resolve one |
+| `descriptor.rs` | A and E, channel descriptors, ERC-DDDD (step 5) | the descriptor form of the entry, `Entry`, and `entry`; `Descriptor` and its `Record`s; the identifiers; `read`, which gives a sender one `Descriptor` from either form |
 
 This differs from the first plan in two places:
 
@@ -515,6 +523,7 @@ This differs from the first plan in two places:
   They hold the recipient's spending point and apply SAP's match test.
   Each is a channel key and a spending point around the core's `Counter` or `Window`.
 - The registry entry is in `sap`, because the `schemeId` 5 entry is SAP's list of key sources (Section 8).
+  Its descriptor form is in `descriptor`, which reads both forms.
 
 There is still no usage-profile trait.
 With two profiles, what one would abstract is visible:
@@ -538,7 +547,9 @@ Each step keeps every existing vector passing.
 3. Add SAP's reply stream and the note profile, with new vectors. **Done.**
 4. Add blob delivery for ERC-8441's openings, with its detection and recovery paths (Section 6). **Done:** ERC-BBBB.
    It is a delivery mechanism rather than a key source: the blob form is the same payment as the calldata form.
-5. Add the commitment-and-URI entry to A and E.
+5. Add the commitment-and-URI entry to A and E. **Done:** ERC-DDDD.
+   The entry's descriptor form commits to SUITE, DELIVERY and KEYS records, and the list form reads as SUITE records,
+   so the change adds a form and changes no existing entry.
 
 ## 11. Decisions and open questions
 
@@ -552,15 +563,24 @@ Decided:
 - **Blob carriage is delivery, not a key source.** ERC-BBBB's blob form is ERC-8441's payment with `ct` moved to a blob,
   under the same keys and domain separators, so `schemeId` 5 holds no keys and is unchanged,
   and the calldata form remains a fallback for the same payment (Section 6).
+- **The registry commits to a descriptor** (ERC-DDDD, Section 7).
+  The `schemeId` 5 entry gains a form that holds `SHA256(descriptor)` and a URI;
+  the descriptor lists suites and delivery mechanisms, and can carry a key source's keys.
+  A KEYS record publishes the key source's keys; `schemeId` 5 still has none of its own.
+  ERC-BBBB's opt-in is a DELIVERY record (Section 8).
 
 Open:
 
-1. **A namespace** for key sources and usage profiles outside ERC-5564 (Section 8).
+1. **Assigning identifiers** for key sources and usage profiles outside ERC-5564.
+   ERC-DDDD §5 reserves those from `0x0100` and assigns one, to notes; who assigns the rest is open (Section 8).
 2. **Sender counter recovery** from the chain, given payments still in flight (Section 3.4).
 3. **Reply keys and other holders of `k`.** A reply key is authenticated to the channel, not to the initiator.
    Whether a deployment that refunds large amounts should require a key source that authenticates the initiator (Section 3.2).
 4. **Delegating one stream on its own.** This needs a key per stream, which changes SAP's derivation (Section 3.5).
-5. **ERC-8441's 1634-byte entry.** Whether it moves to a commitment is ERC-8441's decision (Section 7).
+5. **ERC-8441's 1634-byte entry.** A recipient can publish ERC-8441's keys in an ERC-DDDD descriptor instead,
+   for senders that read descriptors.
+   Whether ERC-8441's own registration moves to a commitment is ERC-8441's decision (Section 7).
 6. **Forward secrecy within a channel.** Against whom it could hold, given that the seed re-derives every channel (Section 9).
-7. **The blob form's opt-in.** ERC-BBBB requires the recipient's signal before a sender uses the blob form, and does not define it.
-   It belongs with the `schemeId` 3 registration: in ERC-8441 itself, or as a capability in the descriptor of Section 7.
+7. **The blob form's opt-in for senders that implement ERC-8441 alone.** ERC-DDDD's DELIVERY record is the signal (ERC-BBBB §8),
+   but only a sender that reads descriptors sees it.
+   Whether ERC-8441 defines a signal with its own registration is ERC-8441's decision.

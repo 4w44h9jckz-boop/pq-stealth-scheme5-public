@@ -44,7 +44,7 @@ In exchange, the sender and the recipient each keep a channel key and a counter 
 | opening | an ERC-8441 payment, unchanged: 1602 B, once per channel |
 | later payments | a memo: 1 B, the view tag |
 | channel key | from ERC-8441's hybrid ML-KEM-1024 and secp256k1 ECDH exchange, under its own domain separator |
-| registration | ERC-8441's 1634 B meta-address under `schemeId` 3, and a 1 B entry under `schemeId` 5 |
+| registration | ERC-8441's 1634 B meta-address under `schemeId` 3, and a 1 B entry under `schemeId` 5; or, with [ERC-DDDD](./eip-DDDD.md), a 34 B entry under `schemeId` 5 that commits to a descriptor holding the meta-address |
 | spending | secp256k1 Elliptic Curve Digital Signature Algorithm (ECDSA) from a plain EOA |
 
 ## Motivation
@@ -200,7 +200,16 @@ and opens a channel from every matched opening (Section 5).
 The entry carries no key.
 The channel's keys are the recipient's keys under the base scheme.
 
-A sender MUST NOT send a memo on a channel unless the recipient's `schemeId` 5 entry lists the channel's base scheme.
+The entry MAY instead be in [ERC-DDDD](./eip-DDDD.md)'s descriptor form,
+which starts with the byte 0 that item 2 excludes from the list:
+a commitment to a descriptor, kept off chain, of the usage profiles the recipient accepts on each key source's channels.
+A sender that implements ERC-DDDD reads either form under ERC-DDDD Section 6,
+which reads a well-formed list as the base schemes it lists, each with this ERC's usage profile;
+a sender that does not reads the descriptor form as malformed.
+In the descriptor form, the base scheme's keys may be in the descriptor rather than registered under the base scheme (ERC-DDDD Section 4).
+
+A sender MUST NOT send a memo on a channel unless the recipient's `schemeId` 5 entry lists the channel's base scheme:
+in the list form by its byte, and in the descriptor form by a SUITE record of the base scheme and `schemeId` 5 (ERC-DDDD Section 6).
 A sender MUST treat an empty entry as unregistered,
 and MUST treat a malformed entry as unregistered, not read the part it understands.
 A sender that finds no such listing pays under the base scheme instead;
@@ -323,6 +332,7 @@ The registry entry is `registerKeys(5, entry)` (Section 3).
 | opening for a channel already open | skip, with no payment reported (ERC-PPPP Section 7) |
 | opening matched under the base scheme, `stealthAddress` check failed | skip, and no channel is opened (ERC-PPPP Section 3, item 2) |
 | `schemeId` 5 entry empty or malformed | the sender sends no memo (Section 3) |
+| `schemeId` 5 entry in ERC-DDDD's descriptor form | read under ERC-DDDD Section 6; malformed to a sender that does not implement ERC-DDDD (Section 3) |
 | no reply key matched on the channel, or reply keys that differ | the responder sends no reply memo (Section 9) |
 | entry to register not strictly increasing, or containing 0 or 5 | error, at registration |
 | a sender's counter would repeat or reach 2^128 - 1 | error, at the sender (ERC-PPPP Section 5) |
@@ -410,6 +420,11 @@ One byte per base scheme keeps the registration to a single storage slot (Cost).
 A malformed entry is treated as unregistered rather than read leniently,
 so two senders cannot reach different decisions from one entry.
 
+A recipient that needs to say more, such as which other usage profiles it accepts or which delivery mechanisms it reads,
+uses ERC-DDDD's descriptor form instead.
+The list form stays, because it is the cheaper entry for a recipient that needs nothing else,
+and because a list-form entry and a descriptor of the same base schemes lead a sender to the same memos.
+
 ### Why ERC-5564's three methods are not defined
 
 ERC-5564's `generateStealthAddress`, `checkStealthAddress` and `computeStealthKey` are stateless,
@@ -436,6 +451,8 @@ Announcements are event logs and calldata, which are history, not state.
 The state a recipient adds is its ERC-6538 entries.
 With ERC-KKKK's key source, a recipient adds one storage slot to its ERC-8441 registration (Cost);
 a design in which `schemeId` 5 had its own keys would add a second 1634-byte meta-address.
+ERC-DDDD's descriptor form can replace both registrations with a 34-byte commitment,
+moving the meta-address off chain.
 Carrying the opening's ciphertext in a blob, as [ERC-BBBB](./eip-BBBB.md) specifies for ERC-KKKK's openings,
 reduces history, not state, and changes nothing in this ERC.
 
@@ -474,11 +491,13 @@ is two 32-byte words shorter, in calldata and in the event data.
 | 1 (classical) | 66 B meta-address | 1.0x | 115310 |
 | 3 | 1634 B meta-address, ERC-8441's | 24.8x | 1240259 |
 | 5 | 1 B: the base scheme 3 | 0.0x | 47181 |
+| 5, ERC-DDDD's descriptor form | 34 B: a commitment to a descriptor holding the meta-address | 0.5x | 92339 |
 
 ERC-6538 writes the entry to contract storage, one slot per 32 bytes.
 Storage writes make up most of this cost, and it is paid once per recipient.
 A recipient using ERC-KKKK's key source pays the `schemeId` 3 row, which ERC-8441 already requires,
-and the one-slot `schemeId` 5 row.
+and the one-slot `schemeId` 5 row,
+or, with its keys in an ERC-DDDD descriptor, the descriptor-form row alone.
 
 **Payment end to end**, for native ETH only:
 
@@ -502,7 +521,7 @@ ERC-5564 requires the ERC that standardises a scheme to declare its `schemeId`,
 and this ERC declares `schemeId` 5.
 
 `schemeId` 5 departs from ERC-5564's conventions in three ways.
-First, its registry entry is a list of base schemes, not a meta-address.
+First, its registry entry is a list of base schemes, or a commitment to an ERC-DDDD descriptor, not a meta-address.
 Second, a memo's `ephemeralPubKey` is empty,
 so a tool that assumes `schemeId` 1 lengths has to branch on `schemeId` first.
 Third, it defines none of ERC-5564's three methods,
@@ -525,6 +544,7 @@ and, where a mistake is likely, the wrong output it distinguishes.
 
 ERC-PPPP's `section-3.json` pins the payment stream's secrets (V5-01) and the window (V5-07),
 and ERC-KKKK's `section-4.json` the `schemeId` 3 key source (V5-10 to V5-16).
+ERC-DDDD's `section-7.json` pins the entry's descriptor form and how a sender reads both forms (VD-01 to VD-04).
 The `V5-` prefix identifies `schemeId` 5 vectors, and the identifiers are shared across the three files.
 Section 1's rows are ERC-8441's, with the same values.
 `V1-06` was withdrawn in ERC-8441 when counter-based offset retries were removed; the remaining vector identifiers are retained.
@@ -670,6 +690,8 @@ can be paid under `schemeId` 1 by any sender,
 and that payment has no post-quantum announcement privacy and opens no channel under ERC-KKKK.
 Section 3 forbids memos on a channel whose base scheme the recipient's entry does not list,
 so a recipient controls which key sources its channels can come from.
+A sender that cannot obtain the descriptor an ERC-DDDD entry commits to sends no memo,
+which an attacker who blocks the fetch can force; it pays under the base scheme instead (ERC-DDDD, Security Considerations).
 
 ### View tag
 

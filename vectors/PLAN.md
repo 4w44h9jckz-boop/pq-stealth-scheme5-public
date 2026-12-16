@@ -1,4 +1,4 @@
-# Conformance vector plan — pairwise channels, schemeId 5 payments, the schemeId 3 key source, encrypted notes and blob delivery
+# Conformance vector plan — pairwise channels, schemeId 5 payments, the schemeId 3 key source, encrypted notes, blob delivery and channel descriptors
 
 ## 1. Each test vector is explainable
 
@@ -35,7 +35,8 @@ NIST's ACVP keygen, encapsulation and decapsulation cases use different keys, an
 generator runs no KEM, so the rows use three keys:
 
 - **V5-10's recipient** holds the `(d, z)` of an ACVP keygen case, so its schemeId 3
-  meta-address carries NIST's `ek`. It is not ERC-8441's V3-09 recipient.
+  meta-address carries NIST's `ek`. It is not ERC-8441's V3-09 recipient. The descriptor rows
+  VD-01 to VD-04 carry its meta-address as their keys.
 - **V5-12's channel key** comes from an ACVP encapsulation case (`ek`, `m`, `ct`, `ss_pq`) and
   a fixed `esk`. The channel and memo rows V5-01 to V5-08 start from that key and V5-10's
   `spending_pk`, so they pin the channel and its memos without any KEM. The reply rows
@@ -132,7 +133,7 @@ test, and the reply-key note. Every row starts from V5-12's key; the AEAD is
 
 ERC-BBBB Sections 3 to 7: the layout of a ciphertext in a blob, the 67-byte blob form, which
 form an announcement is, the scanner with and without the blob, and recovery. Every row uses
-V5-14's opening and recipient. The versioned hash is a placeholder (Section 9).
+V5-14's opening and recipient. The versioned hash is a placeholder (Section 10).
 
 | id | claim | given | expect | wrong |
 |---|---|---|---|---|
@@ -142,7 +143,21 @@ V5-14's opening and recipient. The versioned hash is a placeholder (Section 9).
 | VB-04 | a scanner reads `ct` at the announcement's index and matches the payment as ERC-KKKK does; no blob of that hash in the block is a skip; an unobtainable blob is held and reports nothing | VB-02's blob form, VB-01's blob, V5-14's recipient | V5-14's `ct`, the match at counter 0 and its channel, the first memo at counter 1; skip; held | an index off by one, which reads `ct[31..]` and zeros; treating an unobtainable blob as a skip, which loses the payment |
 | VB-05 | a held announcement reports nothing until delivered data authenticates: `epk ‖ ct` from anyone, the calldata form announced again, or a blob checked against its hash; data that does not authenticate leaves it held, and the channel opens once | four sequences: late delivery with a rescan, the calldata form first, wrong data, an archived blob | each step's outcome, and how many stay held | reporting before anything authenticates; dropping a held announcement on wrong data; reporting the payment twice |
 
-## 8. Deliverables, in order
+## 8. Section7 — channel descriptors (ERC-DDDD)
+
+ERC-DDDD Sections 2 to 6: the descriptor's encoding and commitment, the two forms of the
+`schemeId` 5 entry, the rules a reader refuses a descriptor by, and what a sender may do. The
+keys are V5-10's meta-address. No row needs a KEM or a curve operation beyond checking that a
+point decodes.
+
+| id | claim | given | expect | wrong |
+|---|---|---|---|---|
+| VD-01 | a descriptor is `01` and its records, each `type ‖ u16be(length) ‖ value`, in increasing byte order; the entry is `00 ‖ 01 ‖ SHA256(descriptor) ‖ uri` | `SUITE(3, 5)`, V5-10's meta-address in `KEYS(3, ·)` and `DELIVERY(3, 1)`, given out of order, and a URI | the 1654-byte descriptor, its commitment, and the entry with and without the URI | the records in the order given; the length little-endian; the commitment without the format byte: each another commitment for the same content |
+| VD-02 | an entry starting `00` is the descriptor form, 34 bytes and a URI of at most 256 bytes in `0x21` to `0x7e`, at version `01`; any other first byte is ERC-WWWW's list form, and a list-form reader refuses the descriptor form | 13 entries: two lists, the descriptor form with no URI, a URI, 256 and 257 bytes of URI, a space, `0x7f` and `0xe9` in it, 33 bytes, `00` alone, version `02`, and empty | the form of each, and whether ERC-WWWW Section 3's rule reads it as well formed | reading a `00` entry as a list; reading the URI in some text encoding; reading version `02` as `01` |
+| VD-03 | a descriptor that breaks a rule of Sections 3 and 4 is malformed; another format, or an unknown type below `80`, is unsupported; an unknown type from `80`, an unknown profile or mechanism, and keys of an unknown key source are skipped | 25 descriptors, each breaking one rule or showing one skip, two of them 16384 and 16385 bytes, given by construction | ok, malformed or unsupported for each; an ok one re-encodes to its own bytes | sorting or de-duplicating rather than refusing; skipping an unknown type below `80`; refusing an unknown profile |
+| VD-04 | a sender reads the list form as `SUITE(b, 5)` for each `b`, and the descriptor form as the first copy whose SHA-256 is the commitment; with none, or a descriptor it refuses, it acts as on no entry; it sends memos, notes or the blob form only as records allow, and opens to a `KEYS` record's keys if there is one | 10 scenarios: the list form, the same suite committed, right and wrong copies, no copy, a descriptor with notes and the blob form and no SAP, a skippable record, a malformed and an unsupported descriptor, entry version `02` | for key source 3: memos, notes, the blob form, and where the keys come from; what the list forms `03` and `0103` read as | using a copy without checking the commitment; falling back to another descriptor; sending memos where only notes are listed |
+
+## 9. Deliverables, in order
 
 1. `tools/gen_vectors.py`: standalone, Python standard library only, with its arithmetic in
    `tools/vecprim.py` and its AEAD in `tools/gcmsiv.py`. It imports nothing from the
@@ -151,7 +166,7 @@ V5-14's opening and recipient. The versioned hash is a placeholder (Section 9).
 2. `vectors/*.json`: the sets above, committed.
 3. `crates/channel/src/spec_vectors.rs`: runs every row through the reference implementation.
 
-## 9. What no fixture can check
+## 10. What no fixture can check
 
 | | why a fixture cannot reach it |
 |---|---|
@@ -162,4 +177,5 @@ V5-14's opening and recipient. The versioned hash is a placeholder (Section 9).
 | recovery with a wider window | a choice of the recovering scanner; the reference tests it as a unit |
 | what a repeated note counter reveals (ERC-NNNN Section 8, item 4) | a property of two notes under one key; the reference's sender takes each counter once, unit-tested |
 | a blob's KZG commitment and versioned hash (ERC-BBBB Section 4) | the commitment needs EIP-4844's trusted setup, which neither the generator nor the reference carries; a consensus client checks a blob against its versioned hash, and the rows use a placeholder hash |
+| retrieving a descriptor, and what its host learns (ERC-DDDD Section 6 and Security Considerations) | a network interaction; the rows give the copies a sender holds, and the reference reads only what it is handed |
 | a wrong ciphertext delivered for a held announcement (ERC-BBBB Section 7) | V5-14's KEM key is NIST's expanded `dk`, with one ciphertext and its `ss_pq`, so another ciphertext's implicit-rejection value under it is not NIST's; the reference tests the case with keys it generates, unit-tested |

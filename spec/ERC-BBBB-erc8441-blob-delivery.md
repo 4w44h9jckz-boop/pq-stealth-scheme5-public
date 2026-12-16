@@ -8,7 +8,7 @@ status: Draft
 type: Standards Track
 category: ERC
 created: 2026-12-16
-requires: 4844, 5564, 8441, KKKK, PPPP
+requires: 4844, 5564, 8441, DDDD, KKKK, PPPP
 ---
 
 ## Abstract
@@ -191,10 +191,12 @@ A sender MUST NOT pay a recipient in the blob form unless the recipient has sign
 A scanner that implements ERC-8441 and not this ERC skips a 67-byte `ephemeralPubKey`,
 and a payment it skips stays lost to it until the payment is announced again in the calldata form.
 
-This ERC does not define the signal.
-It belongs with the recipient's `schemeId` 3 registration,
-for example as a capability defined by ERC-8441, or by a registry descriptor that lists a recipient's capabilities.
-A sender that finds no signal uses the calldata form.
+The signal is a DELIVERY record of key source 3 and mechanism 1
+in the descriptor the recipient's [ERC-DDDD](./eip-DDDD.md) entry commits to (ERC-DDDD Sections 4 and 6).
+A recipient MUST list that record only if its scanner meets Sections 6 and 7.
+If ERC-8441 defines a signal with its own registration, a sender MAY take that one instead.
+A sender that finds no signal uses the calldata form,
+and so does a sender that cannot obtain the recipient's descriptor.
 
 ### 9. Errors and skips
 

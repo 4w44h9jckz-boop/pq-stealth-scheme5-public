@@ -116,6 +116,20 @@ def main() -> int:
     case("a declared collision that is not one exits 1", rc, 1)
     case("and says the two are not the same shape", "the same shape and they are" in out, True)
 
+    print("\nERC-DDDD's entry and descriptor")
+    rc, out = run(('"the reference\'s descriptor":               (DESCRIPTOR_FIXTURE,        1_654)',
+                   '"the reference\'s descriptor":               (DESCRIPTOR_FIXTURE,        1_653)'))
+    case("a wrong descriptor size exits 1", rc, 1)
+    case("and names it", "the reference's descriptor: derived 1654 != quoted 1653" in out, True)
+    # The record header is in every record, so a wider length field reaches the KEYS record
+    # and the descriptor, and not the entry.
+    rc, out = run(("RECORD_HEADER = 1 + 2 ", "RECORD_HEADER = 1 + 4 "))
+    case("a wider record length exits 1", rc, 1)
+    case("and names the records and the descriptor",
+         all(n in out for n in ("SUITE or DELIVERY record: derived 9",
+                                "KEYS record of ERC-8441's keys: derived 1641",
+                                "the reference's descriptor: derived 1660")), True)
+
     print("\nthe meta-addresses and the registration ratios")
     rc, out = run(('"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_634)',
                    '"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_635)'))

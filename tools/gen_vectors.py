@@ -60,10 +60,11 @@ EK_SOURCE = (f"dk[{EK_IN_DK.start}:{EK_IN_DK.stop}] per FIPS 203's expanded key 
 #
 # One group per file, and each file belongs to one document: Section1 and Section2 to ERC-WWWW
 # (schemeId 5 payments), Section3 to ERC-PPPP (the channel), Section4 to ERC-KKKK (the
-# schemeId 3 key source) and Section5 to ERC-NNNN (encrypted notes). The V5 ids are shared
-# across Sections 2 to 4, so an id names one row whichever file it ships in; the notes' ids
-# start VN.
-GROUPS = ("1", "2", "3", "4", "5", "6")
+# schemeId 3 key source), Section5 to ERC-NNNN (encrypted notes), Section6 to ERC-BBBB (blob
+# delivery) and Section7 to ERC-DDDD (channel descriptors). The V5 ids are shared across
+# Sections 2 to 4, so an id names one row whichever file it ships in; the notes' ids start VN,
+# the blob rows' VB and the descriptor rows' VD.
+GROUPS = ("1", "2", "3", "4", "5", "6", "7")
 
 GROUP = re.compile(r"^## (?:\d+[a-z]?)\.\s*Section([\d.]+)")
 ROW = re.compile(r"^\|\s*(V[0-9A-Z]+-\d+[a-z]?)\s*\|")
@@ -110,6 +111,18 @@ PAYLOAD_BYTES_PER_FIELD_ELEMENT = 31
 BLS_MODULUS = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001
 VERSIONED_HASH_VERSION_KZG = 0x01
 BLOB_FORM_BYTES = 33 + 32 + 2
+# ERC-DDDD Sections 2 to 5, read off the prose.
+ENTRY_MARKER = 0x00
+ENTRY_VERSION = 0x01
+ENTRY_HEADER_BYTES = 2 + 32
+MAX_URI_BYTES = 256
+DESCRIPTOR_FORMAT = 0x01
+MAX_DESCRIPTOR_BYTES = 16384
+RECORD_SUITE, RECORD_KEYS, RECORD_DELIVERY = 0x01, 0x02, 0x03
+FIRST_SKIPPABLE = 0x80
+PROFILE_SAP, PROFILE_NOTES = 0x0005, 0x0100
+MECHANISM_BLOB = 0x0001
+META_ADDRESS_BYTES = 66 + EK_BYTES
 COUNTER_BYTES = 16
 # ERC-8441's schemeId 3 separator: the opening's payment secret (ERC-KKKK Section 4), V5-13 to
 # V5-16.
@@ -518,6 +531,130 @@ def note_outcomes(k: bytes, label: bytes, lookahead: int, notes: list[bytes]) ->
     return out
 
 
+def record(kind: int, value: bytes) -> bytes:
+    """ERC-DDDD Section 3: type || u16be(len(value)) || value."""
+    return bytes([kind]) + len(value).to_bytes(2, "big") + value
+
+
+def suite(source: int, profile: int) -> bytes:
+    return record(RECORD_SUITE, source.to_bytes(2, "big") + profile.to_bytes(2, "big"))
+
+
+def keys_record(source: int, keys: bytes) -> bytes:
+    return record(RECORD_KEYS, source.to_bytes(2, "big") + keys)
+
+
+def delivery(source: int, mechanism: int) -> bytes:
+    return record(RECORD_DELIVERY, source.to_bytes(2, "big") + mechanism.to_bytes(2, "big"))
+
+
+def descriptor(records: list[bytes]) -> bytes:
+    """ERC-DDDD Section 3: the format byte, then the records in increasing byte order."""
+    return bytes([DESCRIPTOR_FORMAT]) + b"".join(sorted(records))
+
+
+def read_descriptor(b: bytes) -> tuple[str, list[tuple[int, bytes]]]:
+    """ERC-DDDD Sections 3 and 4, from the prose: ("ok", records), or ("malformed", []) or
+    ("unsupported", []). Each case in the vectors breaks one rule, so the order the checks
+    run in decides nothing."""
+    if not b:
+        return "malformed", []
+    if b[0] != DESCRIPTOR_FORMAT:
+        return "unsupported", []
+    if len(b) > MAX_DESCRIPTOR_BYTES:
+        return "malformed", []
+    out: list[tuple[int, bytes]] = []
+    previous = b""
+    sources_with_keys = set()
+    at = 1
+    while at < len(b):
+        if at + 3 > len(b):
+            return "malformed", []
+        kind, n = b[at], int.from_bytes(b[at + 1:at + 3], "big")
+        if at + 3 + n > len(b):
+            return "malformed", []
+        encoded, value = b[at:at + 3 + n], b[at + 3:at + 3 + n]
+        if encoded <= previous:
+            return "malformed", []
+        previous = encoded
+        at += 3 + n
+        source = int.from_bytes(value[:2], "big") if len(value) >= 2 else None
+        if kind in (RECORD_SUITE, RECORD_DELIVERY):
+            if len(value) != 4 or source in (0, 5) or int.from_bytes(value[2:], "big") == 0:
+                return "malformed", []
+        elif kind == RECORD_KEYS:
+            if len(value) < 3 or source in (0, 5) or source in sources_with_keys:
+                return "malformed", []
+            k = value[2:]
+            if source == 3 and not (len(k) == META_ADDRESS_BYTES and is_point(k[:33])
+                                    and is_point(k[33:66])):
+                return "malformed", []
+            sources_with_keys.add(source)
+        elif kind < FIRST_SKIPPABLE:
+            return "unsupported", []
+        out.append((kind, value))
+    return "ok", out
+
+
+def read_entry(e: bytes) -> dict:
+    """ERC-DDDD Section 2 with ERC-WWWW Section 3, from the prose: which form a schemeId 5
+    entry is."""
+    if not e:
+        return {"form": "malformed"}
+    if e[0] != ENTRY_MARKER:
+        return ({"form": "list", "bases": list(e)} if entry_decision(e, 3)[0]
+                else {"form": "malformed"})
+    if len(e) < 2:
+        return {"form": "malformed"}
+    if e[1] != ENTRY_VERSION:
+        return {"form": "unsupported"}
+    uri = e[ENTRY_HEADER_BYTES:]
+    if (len(e) < ENTRY_HEADER_BYTES or len(uri) > MAX_URI_BYTES
+            or any(not 0x21 <= c <= 0x7e for c in uri)):
+        return {"form": "malformed"}
+    return {"form": "descriptor", "commitment": hx(e[2:ENTRY_HEADER_BYTES]),
+            "uri": uri.decode("ascii")}
+
+
+def descriptor_entry(d: bytes, uri: str = "") -> bytes:
+    return bytes([ENTRY_MARKER, ENTRY_VERSION]) + hashlib.sha256(d).digest() + uri.encode()
+
+
+def sender_reads(entry: bytes, copies: list[bytes]) -> dict:
+    """ERC-DDDD Section 6, from the prose: what a sender may do for channels of key source 3.
+    A list-form entry reads as SUITE(b, 5) for each base b; a descriptor-form entry as the
+    first copy whose SHA-256 is its commitment. Anything else reads as no entry: no memo, no
+    note, the calldata form, and the keys from the schemeId 3 registration."""
+    nothing = {"memos": False, "notes": False, "blob_form": False,
+               "keys_from": "the schemeId 3 registration"}
+    form = read_entry(entry)
+    if form["form"] == "list":
+        records = [(RECORD_SUITE, b.to_bytes(2, "big") + PROFILE_SAP.to_bytes(2, "big"))
+                   for b in form["bases"]]
+        outcome = "list form"
+    elif form["form"] == "descriptor":
+        committed = [c for c in copies if hx(hashlib.sha256(c).digest()) == form["commitment"]]
+        if not committed:
+            return {"outcome": "not committed: as if no entry", **nothing}
+        verdict, records = read_descriptor(committed[0])
+        if verdict != "ok":
+            return {"outcome": f"{verdict}: as if no entry", **nothing}
+        outcome = "descriptor form"
+    else:
+        return {"outcome": f"{form['form']}: as if no entry", **nothing}
+    has = set(records)
+
+    def pair(kind: int, a: int, b: int) -> tuple[int, bytes]:
+        return kind, a.to_bytes(2, "big") + b.to_bytes(2, "big")
+
+    keys = [v[2:] for kind, v in records if kind == RECORD_KEYS and v[:2] == b"\x00\x03"]
+    return {"outcome": outcome,
+            "memos": pair(RECORD_SUITE, 3, PROFILE_SAP) in has,
+            "notes": pair(RECORD_SUITE, 3, PROFILE_NOTES) in has,
+            "blob_form": pair(RECORD_DELIVERY, 3, MECHANISM_BLOB) in has,
+            "keys_from": "the descriptor" if keys else "the schemeId 3 registration"}
+
+
 def entry_decision(entry: bytes, base: int) -> tuple[bool, bool]:
     """ERC-WWWW Section 3, from the prose: (well formed, memos on a channel opened under `base`)."""
     well_formed = (len(entry) > 0
@@ -527,7 +664,8 @@ def entry_decision(entry: bytes, base: int) -> tuple[bool, bool]:
 
 
 def channel_rows(t1: dict) -> dict[str, dict]:
-    """Every row of Sections 2 to 6: each starts from V5-12's key or V5-14's opening."""
+    """Every row of Sections 2 to 7: each starts from V5-12's key, V5-14's opening or
+    V5-10's meta-address."""
     v: dict[str, dict] = {}
     en = t1["encapsulation"][0]
     ek = bytes.fromhex(en["ek"])
@@ -1603,16 +1741,216 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                                     "refusing to record an unknown type's counter, which "
                                     "leaves it in the window to be matched again; or taking a "
                                     "reply key from a malformed body or from the responder"}}
+
+    # ----------------------------------------------------------------------------------
+    # VD-01..VD-04 -- channel descriptors (ERC-DDDD), with V5-10's meta-address as the keys.
+    # ----------------------------------------------------------------------------------
+    r_suite, r_keys, r_blob = suite(3, PROFILE_SAP), keys_record(3, meta), delivery(3, MECHANISM_BLOB)
+    given_order = [r_blob, r_keys, r_suite]
+    d_full = descriptor(given_order)
+    assert d_full == bytes([DESCRIPTOR_FORMAT]) + r_suite + r_keys + r_blob
+    assert read_descriptor(d_full) == ("ok", [(RECORD_SUITE, bytes.fromhex("00030005")),
+                                              (RECORD_KEYS, b"\x00\x03" + meta),
+                                              (RECORD_DELIVERY, bytes.fromhex("00030001"))])
+    c_full = hashlib.sha256(d_full).digest()
+    uri_example = "https://example.org/pq-stealth/d1"
+    entry_bare = descriptor_entry(d_full)
+    entry_uri = descriptor_entry(d_full, uri_example)
+    assert len(entry_bare) == ENTRY_HEADER_BYTES and entry_uri[ENTRY_HEADER_BYTES:] == uri_example.encode()
+    little = r_suite[:1] + (4).to_bytes(2, "little") + r_suite[3:]
+    v["VD-01"] = {"claim": "a descriptor is the format byte 01 and its records, each type || "
+                           "u16be(length) || value, in increasing byte order; the entry is "
+                           "00 || 01 || SHA256(descriptor) || uri",
+                  "given": {"records_in_any_order": [
+                                {"type": "DELIVERY", "source": 3, "mechanism": MECHANISM_BLOB},
+                                {"type": "KEYS", "source": 3, "keys": hx(meta),
+                                 "keys_are": "V5-10's meta-address"},
+                                {"type": "SUITE", "source": 3, "profile": PROFILE_SAP}],
+                            "uri": uri_example},
+                  "expect": {"descriptor": hx(d_full), "descriptor_bytes": len(d_full),
+                             "record_order": ["SUITE", "KEYS", "DELIVERY"],
+                             "records": [hx(r_suite), hx(r_keys), hx(r_blob)],
+                             "commitment": hx(c_full),
+                             "entry_without_uri": hx(entry_bare),
+                             "entry_without_uri_bytes": len(entry_bare),
+                             "entry": hx(entry_uri), "entry_bytes": len(entry_uri)},
+                  "wrong": {"records_as_given": hx(hashlib.sha256(
+                                bytes([DESCRIPTOR_FORMAT]) + b"".join(given_order)).digest()),
+                            "length_little_endian": hx(little),
+                            "commitment_without_format_byte": hx(hashlib.sha256(
+                                d_full[1:]).digest()),
+                            "note": "each a different commitment or record for the same "
+                                    "content: a reader refuses records out of order, so "
+                                    "two recipients listing the same records must encode "
+                                    "them one way, and the commitment covers the format "
+                                    "byte"}}
+
+    def entry_case(name: str, e: bytes) -> tuple[dict, dict]:
+        return ({"name": name, "entry": hx(e)},
+                {"name": name, **read_entry(e),
+                 "list_reader_well_formed": entry_decision(e, 3)[0]})
+
+    entry_cases = [entry_case(*c) for c in [
+        ("list, 3", b"\x03"),
+        ("list, 1 and 3", b"\x01\x03"),
+        ("descriptor, no uri", entry_bare),
+        ("descriptor, uri", entry_uri),
+        ("descriptor, uri of 256 bytes", entry_bare + b"a" * MAX_URI_BYTES),
+        ("descriptor, uri of 257 bytes", entry_bare + b"a" * (MAX_URI_BYTES + 1)),
+        ("descriptor, uri with a space", entry_bare + b"a b"),
+        ("descriptor, uri with 0x7f", entry_bare + b"a\x7f"),
+        ("descriptor, uri with 0xe9", entry_bare + b"caf\xe9"),
+        ("33 bytes", entry_bare[:33]),
+        ("00 alone", b"\x00"),
+        ("version 02", entry_bare[:1] + b"\x02" + entry_bare[2:]),
+        ("empty", b""),
+    ]]
+    assert all(not f["list_reader_well_formed"] for _, f in entry_cases
+               if f["name"].startswith("descriptor"))
+    v["VD-02"] = {"claim": "an entry whose first byte is 00 is the descriptor form, 34 bytes "
+                           "and a URI of at most 256 bytes in 0x21 to 0x7e, at version 01; "
+                           "any other first byte is ERC-WWWW's list form; a reader of the "
+                           "list form alone reads the descriptor form as malformed",
+                  "given": {"entries": [c for c, _ in entry_cases],
+                            "descriptor_is": "VD-01's"},
+                  "expect": {"forms": [f for _, f in entry_cases],
+                             "form_values": "list, descriptor, malformed or unsupported; a "
+                                            "sender acts on malformed and unsupported as on "
+                                            "no entry",
+                             "list_reader_is": "ERC-WWWW Section 3's rule, as V5-09"},
+                  "wrong": {"note": "reading a 00 entry as a list, which ERC-WWWW Section 3 "
+                                    "forbids, or reading the URI as text in any encoding, "
+                                    "which lets two readers see different URIs in one entry. "
+                                    "A version this reader does not know is unsupported, not "
+                                    "read as version 01"}}
+
+    m_bytes = meta
+    m_off = m_bytes[:1] + b"\xff" * 32 + m_bytes[33:]
+    assert not is_point(m_off[:33])
+    fmt = bytes([DESCRIPTOR_FORMAT])
+
+    def cat(*rs: bytes) -> bytes:
+        return fmt + b"".join(rs)
+
+    desc_cases: list[tuple[str, bytes | dict]] = [
+        ("VD-01's", d_full),
+        ("no records", fmt),
+        ("empty", b""),
+        ("format 02", b"\x02"),
+        ("truncated header", cat(r_suite, b"\x01\x00")),
+        ("value overruns", cat(bytes.fromhex("01000500030005"))),
+        ("out of order", cat(r_keys, r_suite)),
+        ("repeated", cat(r_suite, r_suite)),
+        ("SUITE of 5 bytes", cat(record(RECORD_SUITE, bytes.fromhex("0003000500")))),
+        ("key source 0", cat(suite(0, PROFILE_SAP))),
+        ("key source 5", cat(suite(5, PROFILE_SAP))),
+        ("profile 0", cat(suite(3, 0))),
+        ("mechanism 0", cat(delivery(3, 0))),
+        ("unknown profile", cat(suite(3, 0x7f7f))),
+        ("unknown mechanism", cat(delivery(3, 9))),
+        ("ERC-8441 keys one byte short", cat(keys_record(3, m_bytes[1:]))),
+        ("ERC-8441 keys off the curve", cat(keys_record(3, m_off))),
+        ("keys empty", cat(keys_record(0x0100, b""))),
+        ("keys of an unknown key source", cat(keys_record(0x0100, b"\xaa" * 40))),
+        ("keys twice for one key source", cat(keys_record(0x0100, b"\xaa"),
+                                              keys_record(0x0100, b"\xbb"))),
+        ("type 04", cat(r_suite, record(0x04, b""))),
+        ("type 00", cat(record(0x00, b""), r_suite)),
+        ("type 80", cat(r_suite, record(0x80, b"\x01\x02\x03"))),
+        ("16385 bytes", {"construction": "01, then one record of type 80 whose value is "
+                                         "16381 zero bytes", "bytes": 16385}),
+        ("16384 bytes", {"construction": "01, then one record of type 80 whose value is "
+                                         "16380 zero bytes", "bytes": 16384}),
+    ]
+
+    def built(case: bytes | dict) -> bytes:
+        if isinstance(case, bytes):
+            return case
+        return cat(record(0x80, bytes(case["bytes"] - 4)))
+
+    desc_given, desc_expect = [], []
+    for name, case in desc_cases:
+        b = built(case)
+        verdict, _ = read_descriptor(b)
+        desc_given.append({"name": name, **({"descriptor": hx(b)} if isinstance(case, bytes)
+                                            else case)})
+        desc_expect.append({"name": name, "outcome": verdict})
+    assert [e["outcome"] for e in desc_expect].count("unsupported") == 3
+    v["VD-03"] = {"claim": "a reader refuses a descriptor that breaks a rule of Sections 3 "
+                           "and 4 as malformed, and one of another format or with an unknown "
+                           "type below 80 as unsupported; it skips an unknown type from 80, "
+                           "an unknown profile or mechanism, and the keys of a key source it "
+                           "does not implement",
+                  "given": {"descriptors": desc_given,
+                            "keys_are": "V5-10's meta-address, or that with its spending "
+                                        "point's x set to ff..ff, which is off the curve"},
+                  "expect": {"outcomes": desc_expect,
+                             "outcome_values": "ok, malformed or unsupported; a sender acts "
+                                               "on malformed and unsupported as on no entry, "
+                                               "and an ok descriptor re-encodes to the same "
+                                               "bytes"},
+                  "wrong": {"note": "sorting or de-duplicating records rather than refusing "
+                                    "them, which two senders may do differently; skipping an "
+                                    "unknown type below 80, which a later version may use to "
+                                    "change what other records mean; or refusing an unknown "
+                                    "profile, which leaves every descriptor that adds one "
+                                    "unreadable"}}
+
+    d_suite = descriptor([r_suite])
+    d_notes = descriptor([suite(3, PROFILE_NOTES), r_blob])
+    d_extra = descriptor([r_suite, record(0x80, b"\x01")])
+    d_broken = descriptor([suite(3, 0)])
+    d_critical = descriptor([r_suite, record(0x04, b"")])
+    entry_of = descriptor_entry
+    scenarios = [
+        ("list form, 3", b"\x03", []),
+        ("SUITE(3, SAP) committed", entry_of(d_suite), [d_suite]),
+        ("VD-01's, a wrong copy then the right one", entry_bare, [d_suite, d_full]),
+        ("VD-01's, only a wrong copy", entry_bare, [d_suite]),
+        ("VD-01's, no copy", entry_bare, []),
+        ("notes and the blob form, no SAP", entry_of(d_notes), [d_notes]),
+        ("a skippable record", entry_of(d_extra), [d_extra]),
+        ("a malformed descriptor, committed", entry_of(d_broken), [d_broken]),
+        ("an unsupported descriptor, committed", entry_of(d_critical), [d_critical]),
+        ("entry version 02", entry_bare[:1] + b"\x02" + entry_bare[2:], [d_full]),
+    ]
+    decisions = [{"name": n, **sender_reads(e, cs)} for n, e, cs in scenarios]
+    assert decisions[0] | {"name": "", "outcome": ""} == decisions[1] | {"name": "", "outcome": ""}
+    assert decisions[2]["keys_from"] == "the descriptor" and decisions[2]["blob_form"]
+    v["VD-04"] = {"claim": "a sender reads the list form as SUITE(b, 5) for each listed b, and "
+                           "the descriptor form as the first copy whose SHA-256 is the "
+                           "commitment; with no such copy, or a descriptor it refuses, it acts "
+                           "as on no entry; it sends memos, notes or the blob form only as "
+                           "SUITE and DELIVERY records allow, and opens to a KEYS record's "
+                           "keys if there is one",
+                  "given": {"scenarios": [{"name": n, "entry": hx(e),
+                                           "copies": [hx(c) for c in cs]}
+                                          for n, e, cs in scenarios],
+                            "for": "channels of key source 3, ERC-8441's",
+                            "descriptors_are": "VD-01's, and SUITE(3, 5) alone; SUITE(3, "
+                                               "0100) with DELIVERY(3, 1); SUITE(3, 5) with a "
+                                               "type-80 record; SUITE(3, 0); and SUITE(3, 5) "
+                                               "with a type-04 record"},
+                  "expect": {"decisions": decisions,
+                             "list_form_3_reads_as": hx(d_suite),
+                             "list_form_1_and_3_reads_as": hx(descriptor(
+                                 [suite(1, PROFILE_SAP), r_suite]))},
+                  "wrong": {"note": "using a copy without checking it against the "
+                                    "commitment, which lets whoever serves it substitute the "
+                                    "keys; falling back to a cached or other descriptor when "
+                                    "no copy matches; or sending memos to a descriptor that "
+                                    "lists notes alone, whose scanner does not scan for "
+                                    "them"}}
     return v
 
 
-# Sections 2 to 6 share one builder. Its rows depend on one another (V5-01 to V5-09, V5-17 to
-# V5-19 and the VN rows start from V5-12's key, and the VB rows from V5-14's opening), and
-# splitting them would split that dependency
+# Sections 2 to 7 share one builder. Its rows depend on one another (V5-01 to V5-09, V5-17 to
+# V5-19 and the VN rows start from V5-12's key, the VB rows from V5-14's opening, and the VD
+# rows from V5-10's meta-address), and splitting them would split that dependency
 # across builders. Each group emits only the rows the plan lists under it, and `main` runs each
 # builder once.
 BUILDERS = {"1": lambda t1: group_1(), "2": channel_rows, "3": channel_rows, "4": channel_rows,
-            "5": channel_rows, "6": channel_rows}
+            "5": channel_rows, "6": channel_rows, "7": channel_rows}
 
 
 def canonical(row) -> str:

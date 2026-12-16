@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import sys
 
@@ -50,12 +52,24 @@ def _nonzero(length: int) -> bytes:
     return bytes(1 + index % 255 for index in range(length))
 
 
+def ipfs_uri(data: bytes) -> str:
+    """`ipfs://` and the CIDv1 of `data` as one raw block: version 1, the raw codec 0x55, and a
+    sha2-256 multihash, in base32. Its digest is ERC-DDDD's commitment, so the URI is a
+    realistic one that adds nothing the entry does not already say; it is here for its
+    length."""
+    cid = bytes([0x01, 0x55, 0x12, 0x20]) + hashlib.sha256(data).digest()
+    return "ipfs://b" + base64.b32encode(cid).decode().lower().rstrip("=")
+
+
 def _cases(context: Context) -> list[Case]:
     """One measured row per schemeId, each with its own fresh registrant.
 
     With ERC-KKKK's schemeId 3 key source a recipient registers twice: ERC-8441's meta-address under
     schemeId 3 (the keys channels are opened to), and schemeId 5's entry, the list of base
-    schemes it accepts memos for (ERC-WWWW Section 3). Both are the real fixture bytes. schemeId 1
+    schemes it accepts memos for (ERC-WWWW Section 3). Both are the real fixture bytes. With
+    ERC-DDDD's descriptor form it registers once: schemeId 5's entry commits to a descriptor
+    that carries the meta-address. That entry is the fixture's, and a second row adds an
+    `ipfs://` URI of the descriptor to it. schemeId 1
     has no fixture, so its row is CONSTRUCTED at the right width with no zero byte -- a
     reference point, not a sample. The all-nonzero cost of each is derived in
     `harness/eip7623.py` rather than registered a second time.
@@ -65,6 +79,9 @@ def _cases(context: Context) -> list[Case]:
         raise RuntimeError("fixture meta-address does not match ERC-KKKK Section 3's width")
     if len(fixture.registry_entry) != derive_sizes.META["schemeId 5"][0]:
         raise RuntimeError("fixture registry entry does not match ERC-WWWW Section 3's width")
+    uri = ipfs_uri(fixture.descriptor).encode()
+    if len(uri) != derive_sizes.IPFS_URI:
+        raise RuntimeError("the ipfs:// URI does not match derive_sizes' width")
     return [
         Case(
             "classical_reference",
@@ -86,6 +103,20 @@ def _cases(context: Context) -> list[Case]:
             "real_sample",
             fixture.registry_entry,
             "0x" + f"{5:064x}",
+        ),
+        Case(
+            "scheme5_descriptor_entry",
+            5,
+            "real_sample",
+            fixture.descriptor_entry,
+            "0x" + f"{0x5d:064x}",
+        ),
+        Case(
+            "scheme5_descriptor_entry_uri",
+            5,
+            "real_sample_plus_uri",
+            fixture.descriptor_entry + uri,
+            "0x" + f"{0x5e:064x}",
         ),
     ]
 
@@ -196,18 +227,18 @@ def render(artifact: dict) -> str:
     lines = [
         "ERC-6538 first-registration gas, canonical runtime, Prague",
         "",
-        f"{'case':<22}{'kind':<22}{'meta':>8}{'calldata':>10}{'gasUsed':>11}"
+        f"{'case':<30}{'kind':<22}{'meta':>8}{'calldata':>10}{'gasUsed':>11}"
         f"{'all-nonzero':>13}",
-        "-" * 86,
+        "-" * 94,
     ]
     for result in artifact["results"]:
         transaction = result["transaction"]
         lines.append(
-            f"{result['name']:<22}{result['kind']:<22}"
+            f"{result['name']:<30}{result['kind']:<22}"
             f"{result['meta_address_bytes']:>8}{transaction['calldata_bytes']:>10}"
             f"{transaction['gas_used']:>11}{result['upper_bound_gas']:>13}"
         )
-    lines += ["-" * 86,
+    lines += ["-" * 94,
               "all-nonzero is DERIVED from the row beside it, not a second registration."]
     return "\n".join(lines)
 

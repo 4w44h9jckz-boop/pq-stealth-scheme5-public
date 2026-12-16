@@ -70,7 +70,7 @@ HDR = "| id | claim | given | expect | wrong |\n|---|---|---|---|---|\n"
 
 # Every supported section, empty: a plan must name all of them, so a case about one section
 # starts from this and fills that one in.
-EMPTY = {"1": [], "2": [], "3": [], "4": [], "5": [], "6": []}
+EMPTY = {"1": [], "2": [], "3": [], "4": [], "5": [], "6": [], "7": []}
 
 
 def only(**groups: list[str]) -> dict[str, list[str]]:
@@ -212,7 +212,7 @@ def main() -> int:
     print("\nthe supported group set is fail-closed")
     import gen_vectors as gv  # noqa: E402  -- always present; it is the tool under test
     case("the generator supports exactly the shipped sections", gv.GROUPS,
-         ("1", "2", "3", "4", "5", "6"))
+         ("1", "2", "3", "4", "5", "6", "7"))
     rc, out = run(tree(plan_of(**{"1": ["V1-01"]})))
     case("a missing supported section exits 1", rc, 1)
     case("and names the missing section", "missing supported section(s): Section2" in out, True)
@@ -236,7 +236,7 @@ def main() -> int:
     print("\na withdrawn or reserved plan row is neither emitted nor missing")
     # Group §1 is rendered LAST so the appended rows belong to it -- plan_of emits groups
     # in keyword order and a row line joins the group above it.
-    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "6": [], "1": ["V1-01"]})
+    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "6": [], "7": [], "1": ["V1-01"]})
     plan += "| V1-90 | ~~a struck-through claim~~ | — | — | **WITHDRAWN.** |\n"
     plan += "| V1-91 | **no vector — deliberately.** a reserved slot | — | — | a vector |\n"
     root = tree(plan)
@@ -251,7 +251,7 @@ def main() -> int:
     # The rule is claim-cell-scoped and case-sensitive: a LIVE row whose failure column
     # mentions "the withdrawn rule" must still be built -- the false positive that scoping
     # exists to prevent. V1-92 is live, unbuilt, and must therefore FAIL the run as missing.
-    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "6": [], "1": ["V1-01"]})
+    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "6": [], "7": [], "1": ["V1-01"]})
     plan += "| V1-92 | a live claim | g | e | the withdrawn rule does not apply |\n"
     rc, out = run(tree(plan))
     case("a live row mentioning 'withdrawn' in its failure column is NOT skipped",
@@ -341,11 +341,51 @@ def main() -> int:
     rc, out = run(tree(plan_of(**only(**{"4": ["VB-01"], "6": ["VB-01"]}))))
     case("a VB id listed in two sections exits 1", rc, 1)
 
+    print("\nthe descriptor, entry and sender, from ERC-DDDD's prose")
+    case("the constants",
+         (gv.ENTRY_MARKER, gv.ENTRY_VERSION, gv.ENTRY_HEADER_BYTES, gv.MAX_URI_BYTES,
+          gv.DESCRIPTOR_FORMAT, gv.MAX_DESCRIPTOR_BYTES, gv.FIRST_SKIPPABLE),
+         (0x00, 0x01, 34, 256, 0x01, 16384, 0x80))
+    case("a record is type, u16be length, value",
+         gv.suite(3, 5), bytes.fromhex("01000400030005"))
+    d = gv.descriptor([gv.delivery(3, 1), gv.suite(3, 5)])
+    case("records are sorted by their encoding", d.hex(), "01" + "01000400030005" + "03000400030001")
+    case("and read back", gv.read_descriptor(d),
+         ("ok", [(1, bytes.fromhex("00030005")), (3, bytes.fromhex("00030001"))]))
+    case("records out of order are malformed",
+         gv.read_descriptor(b"\x01" + gv.delivery(3, 1) + gv.suite(3, 5))[0], "malformed")
+    case("an unknown type below 80 is unsupported",
+         gv.read_descriptor(b"\x01" + gv.record(0x7f, b""))[0], "unsupported")
+    case("and one from 80 is skipped", gv.read_descriptor(b"\x01" + gv.record(0x80, b""))[0],
+         "ok")
+    e = gv.descriptor_entry(d, "x")
+    case("the entry is 00 01, the commitment and the uri",
+         (e[:2], e[2:34], e[34:]), (b"\x00\x01", hashlib.sha256(d).digest(), b"x"))
+    case("and reads back as the descriptor form", gv.read_entry(e)["form"], "descriptor")
+    case("a list reads as the list form", gv.read_entry(b"\x01\x03"),
+         {"form": "list", "bases": [1, 3]})
+    case("the sender reads the committed copy alone",
+         [gv.sender_reads(e, cs)["outcome"] for cs in ([d], [d[:-1]], [])],
+         ["descriptor form", "not committed: as if no entry", "not committed: as if no entry"])
+    case("and the blob form only where a DELIVERY record allows it",
+         gv.sender_reads(e, [d])["blob_form"], True)
+
+    print("\nthe descriptor rows' VD ids parse, and ship in Section7 alone")
+    root = tree(plan_of(**only(**{"7": ["VD-01", "VD-04"]})))
+    rc, out = run(root)
+    case("a plan with VD rows runs", rc, 0)
+    case("and Section7's file holds them",
+         sorted(json.loads((root / "vectors/section-7.json").read_text())["vectors"]),
+         ["VD-01", "VD-04"])
+    rc, out = run(tree(plan_of(**only(**{"2": ["VD-01"], "7": ["VD-01"]}))))
+    case("a VD id listed in two sections exits 1", rc, 1)
+
     print("\nevery KEM value traces to the vendored file")
     root = tree(plan_of(**only(**{"2": ["V5-05"],
                                   "4": ["V5-10", "V5-12", "V5-12a", "V5-13", "V5-14", "V5-15",
                                         "V5-16"],
-                                  "6": ["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"]})))
+                                  "6": ["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"],
+                                  "7": ["VD-01", "VD-03", "VD-04"]})))
     run(root)
     acvp = json.loads((root / "vectors/tier1/ml-kem-1024-acvp.json").read_text())
     known = {x["ek"] for x in acvp["keygen"]}
@@ -357,6 +397,7 @@ def main() -> int:
     body = {**json.loads((root / "vectors/section-2.json").read_text())["vectors"],
             **json.loads((root / "vectors/section-4.json").read_text())["vectors"],
             **json.loads((root / "vectors/section-6.json").read_text())["vectors"]}
+    descriptors = json.loads((root / "vectors/section-7.json").read_text())["vectors"]
     # V5-15 must reach the tag check rather than skip on a malformed wire shape.
     v15 = body["V5-15"]
     ann15 = v15["given"]["opening"]
@@ -384,13 +425,28 @@ def main() -> int:
                 yield (o[2 * 33:], o[:2 * 1568])
             elif len(o) == 2 * 1634:
                 yield (o[2 * 66:],)
+
         elif isinstance(o, dict):
             for x in o.values():
                 yield from long_hex(x)
         elif isinstance(o, list):
             for x in o:
                 yield from long_hex(x)
-    found = list(long_hex(body))
+
+    # A descriptor or a KEYS record (ERC-DDDD) holds a meta-address among other bytes, so in
+    # the descriptor rows any value longer than an ek must contain a published ek somewhere.
+    def ek_inside(o):
+        if isinstance(o, str) and all(c in "0123456789abcdef" for c in o):
+            if len(o) >= 2 * 1568:
+                yield tuple(o[i:i + 2 * 1568] for i in range(0, len(o) - 2 * 1568 + 1, 2))
+        elif isinstance(o, dict):
+            for x in o.values():
+                yield from ek_inside(x)
+        elif isinstance(o, list):
+            for x in o:
+                yield from ek_inside(x)
+    found = list(long_hex(body)) + list(ek_inside(descriptors))
+    case("the descriptor rows carry an ek", len(list(ek_inside(descriptors))) > 0, True)
     case("KEM-length values appear in the output", len(found) > 0, True)
     case("and every one of them is a NIST-published value",
          [f for f in found if not any(at in known for at in f)], [])

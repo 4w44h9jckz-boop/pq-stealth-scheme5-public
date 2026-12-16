@@ -202,7 +202,8 @@ pub fn payment_at(
 /// one byte per `schemeId`, at least one, strictly increasing, none of them 0 or 5. §3.
 ///
 /// [`None`] for an empty entry (unregistered) and for every malformed one. A sender treats
-/// both the same way: no memos.
+/// both the same way: no memos. An entry in ERC-DDDD's descriptor form starts with `0x00`, so
+/// it is [`None`] here; [`crate::descriptor::read`] reads both forms.
 #[must_use]
 pub fn base_schemes(entry: &[u8]) -> Option<&[u8]> {
     let well_formed = !entry.is_empty()
@@ -212,7 +213,8 @@ pub fn base_schemes(entry: &[u8]) -> Option<&[u8]> {
 }
 
 /// Whether a sender may send memos on a channel opened under `base`, given the recipient's
-/// schemeId 5 registry entry. §3.
+/// schemeId 5 registry entry in the list form. §3. For the descriptor form, read the entry with
+/// [`crate::descriptor::read`] and ask [`crate::descriptor::Descriptor::accepts`].
 #[must_use]
 pub fn accepts_memos(entry: &[u8], base: u64) -> bool {
     base_schemes(entry).is_some_and(|list| list.iter().any(|&b| u64::from(b) == base))

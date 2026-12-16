@@ -22,6 +22,9 @@
 //! verified against the versioned hash ([`admit_verified_blob`]), or announced again in the
 //! calldata form (§7).
 //!
+//! A sender uses the blob form only for a recipient whose ERC-DDDD descriptor lists it (§8):
+//! [`crate::descriptor::Descriptor::delivers`] with [`crate::descriptor::Mechanism::BLOB`].
+//!
 //! The KZG commitment a versioned hash is made from needs EIP-4844's trusted setup and is a
 //! KZG library's to compute. So is checking a blob against its versioned hash: a blob a
 //! consensus client served for the announcement's block is already checked.

@@ -5,6 +5,7 @@
 //! expanded-key rows need (they start from a given `ss_pq`).
 
 use super::blob::{self, UnresolvedOpenings};
+use super::descriptor::{self, Descriptor, Entry, Invalid, KeySource, Mechanism, Profile, Record};
 use super::notes::*;
 use super::pairwise::*;
 use super::sap::*;
@@ -25,6 +26,7 @@ const SECTION_3: &str = include_str!("../../../vectors/section-3.json");
 const SECTION_4: &str = include_str!("../../../vectors/section-4.json");
 const SECTION_5: &str = include_str!("../../../vectors/section-5.json");
 const SECTION_6: &str = include_str!("../../../vectors/section-6.json");
+const SECTION_7: &str = include_str!("../../../vectors/section-7.json");
 const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-1024-acvp.json");
 const RFC_8452: &str = include_str!("../../../vectors/tier1/aes-256-gcm-siv-rfc8452.json");
 
@@ -46,6 +48,8 @@ const SECTION_5_CASES: &[&str] = &[
 ];
 // ERC-BBBB's blob delivery.
 const SECTION_6_CASES: &[&str] = &["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"];
+// ERC-DDDD's channel descriptors.
+const SECTION_7_CASES: &[&str] = &["VD-01", "VD-02", "VD-03", "VD-04"];
 
 fn parse(raw: &str) -> Value {
     serde_json::from_slice(raw.as_bytes()).expect("committed fixture is JSON")
@@ -79,6 +83,11 @@ fn section_5() -> &'static Value {
 fn section_6() -> &'static Value {
     static DOC: OnceLock<Value> = OnceLock::new();
     DOC.get_or_init(|| parse(SECTION_6))
+}
+
+fn section_7() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(|| parse(SECTION_7))
 }
 
 fn acvp() -> &'static Value {
@@ -312,6 +321,10 @@ fn vector_ids_match_inventory() {
     assert_eq!(
         vector_ids(section_6()),
         SECTION_6_CASES.iter().copied().collect()
+    );
+    assert_eq!(
+        vector_ids(section_7()),
+        SECTION_7_CASES.iter().copied().collect()
     );
 }
 
@@ -1546,4 +1559,227 @@ fn vb_05_held_announcements_and_their_recovery() {
         assert_eq!(held.len() as u64, u64_field(want, "held_after"), "{name}");
         assert!(book.len() <= 1, "{name}: one channel at most");
     }
+}
+
+// --- ERC-DDDD ----------------------------------------------------------------
+
+fn id16(v: &Value, key: &str) -> u16 {
+    u16::try_from(u64_field(v, key)).expect("a 16-bit identifier")
+}
+
+fn invalid_name(e: Invalid) -> &'static str {
+    match e {
+        Invalid::Malformed => "malformed",
+        Invalid::Unsupported => "unsupported",
+        Invalid::NotCommitted => "not committed",
+    }
+}
+
+#[test]
+fn vd_01_the_descriptor_and_the_entry() {
+    let v = row(section_7(), "VD-01");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    let records: Vec<Record> = obj(given, "records_in_any_order")
+        .as_array()
+        .expect("records")
+        .iter()
+        .map(|r| {
+            let source = KeySource(id16(r, "source"));
+            match s(r, "type") {
+                "SUITE" => Record::suite(source, Profile(id16(r, "profile"))),
+                "KEYS" => Record::keys(source, &hx(r, "keys")),
+                "DELIVERY" => Record::delivery(source, Mechanism(id16(r, "mechanism"))),
+                other => panic!("unknown record type {other}"),
+            }
+        })
+        .collect();
+    let given_order: Vec<u8> = [vec![descriptor::FORMAT]]
+        .into_iter()
+        .chain(records.iter().map(Record::to_bytes))
+        .flatten()
+        .collect();
+    let d = Descriptor::new(records).unwrap();
+    let bytes = d.to_bytes();
+    assert_eq!(encode(&bytes), s(expect, "descriptor"));
+    assert_eq!(bytes.len() as u64, u64_field(expect, "descriptor_bytes"));
+    let kinds: Vec<&str> = d
+        .records()
+        .iter()
+        .map(|r| match r.kind {
+            descriptor::SUITE => "SUITE",
+            descriptor::KEYS => "KEYS",
+            descriptor::DELIVERY => "DELIVERY",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, str_array(expect, "record_order"));
+    let encoded: Vec<String> = d.records().iter().map(|r| encode(&r.to_bytes())).collect();
+    assert_eq!(encoded, str_array(expect, "records"));
+    assert_eq!(encode(&d.commitment()), s(expect, "commitment"));
+    let bare = descriptor::entry(&bytes, "").unwrap();
+    assert_eq!(encode(&bare), s(expect, "entry_without_uri"));
+    assert_eq!(
+        bare.len() as u64,
+        u64_field(expect, "entry_without_uri_bytes")
+    );
+    let located = descriptor::entry(&bytes, s(given, "uri")).unwrap();
+    assert_eq!(encode(&located), s(expect, "entry"));
+    assert_eq!(located.len() as u64, u64_field(expect, "entry_bytes"));
+    assert_eq!(
+        d.meta_address().map(|m| m.to_bytes()),
+        d.keys(KeySource::SCHEME_3).map(<[u8]>::to_vec)
+    );
+
+    let wrong = obj(v, "wrong");
+    let as_given = descriptor::commitment(&given_order);
+    assert_eq!(encode(&as_given), s(wrong, "records_as_given"));
+    assert_ne!(as_given, d.commitment());
+    assert_eq!(
+        Descriptor::from_bytes(&given_order),
+        Err(Invalid::Malformed)
+    );
+    let little = hx(wrong, "length_little_endian");
+    assert_eq!(
+        Descriptor::from_bytes(&[&[descriptor::FORMAT][..], &little].concat()),
+        Err(Invalid::Malformed)
+    );
+    assert_eq!(
+        encode(&descriptor::commitment(&bytes[1..])),
+        s(wrong, "commitment_without_format_byte")
+    );
+}
+
+#[test]
+fn vd_02_the_two_forms_of_the_entry() {
+    let v = row(section_7(), "VD-02");
+    let given = obj(obj(v, "given"), "entries").as_array().expect("entries");
+    let want = obj(obj(v, "expect"), "forms").as_array().expect("forms");
+    assert_eq!(given.len(), want.len());
+    for (g, w) in given.iter().zip(want) {
+        let name = s(g, "name");
+        assert_eq!(name, s(w, "name"));
+        let entry = hx(g, "entry");
+        match Entry::parse(&entry) {
+            Ok(Entry::List(bases)) => {
+                assert_eq!(s(w, "form"), "list", "{name}");
+                let want_bases: Vec<u64> = u64_array(w, "bases");
+                assert_eq!(
+                    bases.iter().map(|&b| u64::from(b)).collect::<Vec<_>>(),
+                    want_bases,
+                    "{name}"
+                );
+            }
+            Ok(Entry::Committed { commitment, uri }) => {
+                assert_eq!(s(w, "form"), "descriptor", "{name}");
+                assert_eq!(encode(&commitment), s(w, "commitment"), "{name}");
+                assert_eq!(uri, s(w, "uri"), "{name}");
+            }
+            Err(e) => assert_eq!(invalid_name(e), s(w, "form"), "{name}"),
+        }
+        assert_eq!(
+            base_schemes(&entry).is_some(),
+            bool_field(w, "list_reader_well_formed"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn vd_03_what_a_reader_refuses_and_skips() {
+    let v = row(section_7(), "VD-03");
+    let given = obj(obj(v, "given"), "descriptors")
+        .as_array()
+        .expect("descriptors");
+    let want = obj(obj(v, "expect"), "outcomes")
+        .as_array()
+        .expect("outcomes");
+    assert_eq!(given.len(), want.len());
+    for (g, w) in given.iter().zip(want) {
+        let name = s(g, "name");
+        assert_eq!(name, s(w, "name"));
+        let bytes = if g.get("descriptor").is_some() {
+            hx(g, "descriptor")
+        } else {
+            // "01, then one record of type 80 whose value is n - 4 zero bytes"
+            let n = usize::try_from(u64_field(g, "bytes")).unwrap();
+            let value = vec![0u8; n - 4];
+            [
+                vec![descriptor::FORMAT],
+                Record { kind: 0x80, value }.to_bytes(),
+            ]
+            .concat()
+        };
+        let got = Descriptor::from_bytes(&bytes);
+        let outcome = match &got {
+            Ok(_) => "ok",
+            Err(e) => invalid_name(*e),
+        };
+        assert_eq!(outcome, s(w, "outcome"), "{name}");
+        if let Ok(d) = got {
+            assert_eq!(d.to_bytes(), bytes, "{name}: re-encodes to its own bytes");
+        }
+    }
+}
+
+#[test]
+fn vd_04_what_a_sender_reads() {
+    let v = row(section_7(), "VD-04");
+    let scenarios = obj(obj(v, "given"), "scenarios")
+        .as_array()
+        .expect("scenarios");
+    let expect = obj(v, "expect");
+    let want = obj(expect, "decisions").as_array().expect("decisions");
+    assert_eq!(scenarios.len(), want.len());
+    let keys_given = hx(
+        &obj(row(section_7(), "VD-01"), "given")["records_in_any_order"][1],
+        "keys",
+    );
+    for (g, w) in scenarios.iter().zip(want) {
+        let name = s(g, "name");
+        assert_eq!(name, s(w, "name"));
+        let entry = hx(g, "entry");
+        let copies: Vec<Vec<u8>> = str_array(g, "copies")
+            .into_iter()
+            .map(|c| hex::decode(c).unwrap())
+            .collect();
+        let read = descriptor::read(&entry, copies.iter().map(Vec::as_slice));
+        let (outcome, d) = match read {
+            Ok(d) => match Entry::parse(&entry).unwrap() {
+                Entry::List(_) => ("list form".to_owned(), Some(d)),
+                Entry::Committed { .. } => ("descriptor form".to_owned(), Some(d)),
+            },
+            Err(e) => (format!("{}: as if no entry", invalid_name(e)), None),
+        };
+        assert_eq!(outcome, s(w, "outcome"), "{name}");
+        let sap = d
+            .as_ref()
+            .is_some_and(|d| d.accepts(KeySource::SCHEME_3, Profile::SAP));
+        let notes = d
+            .as_ref()
+            .is_some_and(|d| d.accepts(KeySource::SCHEME_3, Profile::NOTES));
+        let blob_form = d
+            .as_ref()
+            .is_some_and(|d| d.delivers(KeySource::SCHEME_3, Mechanism::BLOB));
+        let keys = d.as_ref().and_then(Descriptor::meta_address);
+        assert_eq!(sap, bool_field(w, "memos"), "{name}");
+        assert_eq!(notes, bool_field(w, "notes"), "{name}");
+        assert_eq!(blob_form, bool_field(w, "blob_form"), "{name}");
+        let keys_from = if keys.is_some() {
+            "the descriptor"
+        } else {
+            "the schemeId 3 registration"
+        };
+        assert_eq!(keys_from, s(w, "keys_from"), "{name}");
+        if let Some(m) = keys {
+            assert_eq!(m.to_bytes(), keys_given, "{name}: VD-01's keys");
+        }
+        // A list-form entry agrees with ERC-WWWW §3's reading of it.
+        if let Ok(Entry::List(_)) = Entry::parse(&entry) {
+            assert_eq!(accepts_memos(&entry, scheme3::SCHEME_ID), sap, "{name}");
+        }
+    }
+    let of = |bases: &[u8]| encode(&Descriptor::of_list(bases).unwrap().to_bytes());
+    assert_eq!(of(&[3]), s(expect, "list_form_3_reads_as"));
+    assert_eq!(of(&[1, 3]), s(expect, "list_form_1_and_3_reads_as"));
 }

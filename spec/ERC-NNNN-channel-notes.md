@@ -127,6 +127,8 @@ A deployment that carries notes MUST state, for each mechanism it uses, the item
 A note has no stealth address, so it does not fit an ERC-5564 announcement.
 A note is self-authenticating:
 whoever delivers it, its receiver accepts it only if it matches a window (Section 5).
+A recipient that scans the note streams on a key source's channels can say so with a SUITE record of that key source and notes, `0x0100`,
+in its [ERC-DDDD](./eip-DDDD.md) descriptor.
 
 ### 7. Errors and skips
 

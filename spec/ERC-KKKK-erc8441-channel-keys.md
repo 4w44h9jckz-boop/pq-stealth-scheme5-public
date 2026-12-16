@@ -88,6 +88,10 @@ including its rules that the three seed components are independent
 and that key generation fails if `spending_seed` equals `viewing_ec_seed`, `d` or `z`.
 A recipient using this profile with ERC-WWWW registers `registerKeys(5, entry)` with an entry listing 3 (ERC-WWWW Section 3),
 and has no `schemeId` 5 keys.
+With [ERC-DDDD](./eip-DDDD.md), the recipient may instead publish `meta` in a KEYS record of the descriptor its `schemeId` 5 entry commits to,
+and a sender that reads the descriptor encapsulates to those keys (ERC-DDDD Section 6).
+They are the same keys, under the same checks;
+in this document "registered" means registered under `schemeId` 3 or published in such a record.
 
 ### 4. Combiner
 

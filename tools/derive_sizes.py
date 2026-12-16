@@ -80,6 +80,31 @@ BLOB_LAYOUT = {
     "blob-form ephemeralPubKey":                (BLOB_FORM,                    67),
 }
 
+# ERC-DDDD Sections 2 to 4: the descriptor-form entry and the reference's descriptor, which
+# lists SAP and the blob form on schemeId 3's channels and carries ERC-8441's meta-address.
+ENTRY_MARKER_AND_VERSION = 2
+COMMITMENT = 32            # SHA-256 of the descriptor
+DESCRIPTOR_ENTRY = ENTRY_MARKER_AND_VERSION + COMMITMENT
+MAX_URI = 256
+DESCRIPTOR_FORMAT_BYTE = 1
+RECORD_HEADER = 1 + 2      # type || u16be(length)
+SOURCE_ID = 2              # u16be key source
+PAIR_RECORD = RECORD_HEADER + SOURCE_ID + 2                      # SUITE or DELIVERY
+KEYS_RECORD_3 = RECORD_HEADER + SOURCE_ID + SPENDING_PK + VIEWING_PK_EC + EK
+DESCRIPTOR_FIXTURE = DESCRIPTOR_FORMAT_BYTE + PAIR_RECORD + KEYS_RECORD_3 + PAIR_RECORD
+MAX_DESCRIPTOR = 16_384
+IPFS_URI = len("ipfs://") + 1 + -(-(4 + COMMITMENT) * 8 // 5)    # CIDv1, raw, sha2-256, base32
+
+DESCRIPTOR_SIZES = {
+    "descriptor-form entry, no URI":            (DESCRIPTOR_ENTRY,             34),
+    "longest descriptor-form entry":            (DESCRIPTOR_ENTRY + MAX_URI,  290),
+    "SUITE or DELIVERY record":                 (PAIR_RECORD,                   7),
+    "KEYS record of ERC-8441's keys":           (KEYS_RECORD_3,             1_639),
+    "the reference's descriptor":               (DESCRIPTOR_FIXTURE,        1_654),
+    "an ipfs:// URI of a CIDv1 of the descriptor": (IPFS_URI,                  66),
+    "descriptor-form entry with that URI":      (DESCRIPTOR_ENTRY + IPFS_URI, 100),
+}
+
 # Each is stated as its construction so that a change to one field cannot leave a total
 # behind.
 ANNOUNCE_ERC = {
@@ -167,6 +192,7 @@ REGISTRATION_RATIOS = {
     "1": (META_CLASSICAL, "1.0"),
     "3": (1_634, "24.8"),
     "5": (1, "0.0"),
+    "5, descriptor form": (DESCRIPTOR_ENTRY, "0.5"),
 }
 
 # WHAT THE WORST-CASE CALLDATA CONVENTION OVERSTATES BY, derived rather than described.
@@ -257,6 +283,13 @@ def main() -> int:
         if derived != quoted:
             bad.append(f"{name}: derived {derived} != quoted {quoted}")
 
+    print("\nERC-DDDD's entry and descriptor, from their fields")
+    for name, (derived, quoted) in DESCRIPTOR_SIZES.items():
+        mark = "ok" if derived == quoted else "MISMATCH"
+        print(f"  {name:<48}{derived:>8}   spec {quoted:>8}   {mark}")
+        if derived != quoted:
+            bad.append(f"{name}: derived {derived} != quoted {quoted}")
+
     print("\ndelegation components compared -- (len / 32), one per 32-byte component")
     for name, (derived, quoted) in DELEGATION.items():
         mark = "ok" if derived == quoted else "MISMATCH"
@@ -277,7 +310,7 @@ def main() -> int:
     for name, (size, quoted) in REGISTRATION_RATIOS.items():
         derived = f"{size / META_CLASSICAL:.1f}"
         mark = "ok" if derived == quoted else "MISMATCH"
-        print(f"  schemeId {name:<16}{size:>6} B   {derived:>6}x   spec {quoted:>6}x   {mark}")
+        print(f"  schemeId {name:<20}{size:>6} B   {derived:>6}x   spec {quoted:>6}x   {mark}")
         if derived != quoted:
             bad.append(f"schemeId {name} registration ratio: derived {derived} "
                        f"!= quoted {quoted}")
@@ -285,11 +318,13 @@ def main() -> int:
     print(f"\nwhat the all-nonzero registration payload overstates by: a zero calldata "
           f"byte is\n  {ZERO_BYTE_SAVING} gas cheaper on EIP-7623's standard path, and "
           f"1 byte in {ZERO_BYTE_ODDS} of real key material is zero")
-    for name, (size, _) in REGISTRATION_RATIOS.items():
+    # The descriptor form has no row here: its first byte is always zero, so the
+    # one-in-256 estimate does not describe it, and the harness measures it with that byte.
+    for name, quoted in REGISTRATION_OVERSTATEMENT.items():
+        size = REGISTRATION_RATIOS[name][0]
         derived = round(size / ZERO_BYTE_ODDS * ZERO_BYTE_SAVING)
-        quoted = REGISTRATION_OVERSTATEMENT[name]
         mark = "ok" if derived == quoted else "MISMATCH"
-        print(f"  schemeId {name:<16}{size:>6} B   ~{derived:>4} gas   "
+        print(f"  schemeId {name:<20}{size:>6} B   ~{derived:>4} gas   "
               f"docs ~{quoted:>4} gas   {mark}")
         if derived != quoted:
             bad.append(f"schemeId {name} registration overstatement: derived {derived} "

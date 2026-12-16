@@ -1,6 +1,7 @@
 """Real deterministic schemeId 5 fixture produced by the Rust implementation: a recipient's
-schemeId 3 meta-address and schemeId 5 registry entry, then one channel's opening (a schemeId 3
-payment, counter 0) and first memo (counter 1)."""
+schemeId 3 meta-address and schemeId 5 registry entry, the same entry in ERC-DDDD's descriptor
+form with the descriptor it commits to, then one channel's opening (a schemeId 3 payment,
+counter 0) and first memo (counter 1)."""
 
 from __future__ import annotations
 
@@ -62,8 +63,8 @@ class Payment:
 
 @dataclass(frozen=True)
 class Fixture:
-    """One identified schemeId 5 fixture: the recipient's two registry entries and a channel's
-    first two payments."""
+    """One identified schemeId 5 fixture: the recipient's registry entries, the descriptor
+    one of them commits to, and a channel's first two payments."""
 
     name: str
     sha256: str
@@ -71,6 +72,8 @@ class Fixture:
     base_scheme_id: int
     meta_address: bytes
     registry_entry: bytes
+    descriptor: bytes
+    descriptor_entry: bytes
     opening: Payment
     memo: Payment
 
@@ -105,25 +108,40 @@ def generate() -> Fixture:
     except json.JSONDecodeError as exc:
         raise RuntimeError("fixture generator did not emit valid JSON") from exc
     fields = {"name", "scheme_id", "base_scheme_id", "meta_address", "registry_entry",
-              "opening", "memo"}
+              "descriptor", "descriptor_entry", "opening", "memo"}
     if not isinstance(body, dict) or set(body) != fields:
         raise RuntimeError("fixture output does not match the fixture schema")
-    if (body["name"] != "scheme5-demo-v2" or body["scheme_id"] != 5
+    if (body["name"] != "scheme5-demo-v3" or body["scheme_id"] != 5
             or body["base_scheme_id"] != 3):
         raise RuntimeError("fixture output has an unknown identity")
 
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    meta_address = _hex(
+        body["meta_address"], "meta_address", derive_sizes.META["schemeId 3"][0]
+    )
+    descriptor = _hex(body["descriptor"], "descriptor", derive_sizes.DESCRIPTOR_FIXTURE)
+    descriptor_entry = _hex(
+        body["descriptor_entry"], "descriptor_entry", derive_sizes.DESCRIPTOR_ENTRY
+    )
+    # Checked here, apart from the Rust that made them: the entry is 00 01 and the SHA-256 of
+    # the descriptor (ERC-DDDD Section 2), and the descriptor carries the meta-address in its
+    # KEYS record for key source 3 (Section 4).
+    if descriptor_entry != b"\x00\x01" + hashlib.sha256(descriptor).digest():
+        raise RuntimeError("fixture descriptor entry does not commit to the descriptor")
+    keys_record = b"\x02" + (2 + len(meta_address)).to_bytes(2, "big") + b"\x00\x03"
+    if keys_record + meta_address not in descriptor:
+        raise RuntimeError("fixture descriptor does not carry the meta-address")
     return Fixture(
         name=body["name"],
         sha256=hashlib.sha256(canonical).hexdigest(),
         scheme_id=body["scheme_id"],
         base_scheme_id=body["base_scheme_id"],
-        meta_address=_hex(
-            body["meta_address"], "meta_address", derive_sizes.META["schemeId 3"][0]
-        ),
+        meta_address=meta_address,
         registry_entry=_hex(
             body["registry_entry"], "registry_entry", derive_sizes.META["schemeId 5"][0]
         ),
+        descriptor=descriptor,
+        descriptor_entry=descriptor_entry,
         opening=_payment(
             body["opening"],
             "opening",
