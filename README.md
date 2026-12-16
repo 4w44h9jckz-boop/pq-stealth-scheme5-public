@@ -38,6 +38,7 @@ no `discussions-to` thread yet, and `schemeId` 5 is not reserved with the ERC-55
 | path | what it is |
 |---|---|
 | `spec/ERC-WWWW-schemeid5.md` | the specification, in the ERCs repository format; its links resolve once it is at `ERCS/erc-WWWW.md` with the vectors under `assets/eip-WWWW/` |
+| `spec/ARCHITECTURE.md` | a non-normative design note: how the draft splits into a pairwise core, key-source and usage profiles (SAP is one), delivery, a registry and a suite registry, and how that maps to the secparam note's §7.1 |
 | `crates/core` | errors, the delegation check, the deterministic seed streams used by the vectors and the harness, and schemeId 3's `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
 | `crates/kem` | ML-KEM-1024, over `ml-kem`, checked against NIST's own ACVP cases |
