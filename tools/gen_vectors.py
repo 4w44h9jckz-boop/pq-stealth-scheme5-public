@@ -63,7 +63,7 @@ EK_SOURCE = (f"dk[{EK_IN_DK.start}:{EK_IN_DK.stop}] per FIPS 203's expanded key 
 # schemeId 3 key source) and Section5 to ERC-NNNN (encrypted notes). The V5 ids are shared
 # across Sections 2 to 4, so an id names one row whichever file it ships in; the notes' ids
 # start VN.
-GROUPS = ("1", "2", "3", "4", "5")
+GROUPS = ("1", "2", "3", "4", "5", "6")
 
 GROUP = re.compile(r"^## (?:\d+[a-z]?)\.\s*Section([\d.]+)")
 ROW = re.compile(r"^\|\s*(V[0-9A-Z]+-\d+[a-z]?)\s*\|")
@@ -102,6 +102,14 @@ DS_NOTE_KEY = b"pq-stealth/note-key/v1"
 DS_NOTE_TAG = b"pq-stealth/note-tag/v1"
 NOTE_TAG_BYTES = 8
 NOTE_MIN_BYTES = NOTE_TAG_BYTES + 1 + gcmsiv.TAG_BYTES
+# ERC-BBBB Section 3: an EIP-4844 blob, and a ciphertext 31 bytes per field element.
+FIELD_ELEMENTS_PER_BLOB = 4096
+BYTES_PER_FIELD_ELEMENT = 32
+BYTES_PER_BLOB = FIELD_ELEMENTS_PER_BLOB * BYTES_PER_FIELD_ELEMENT
+PAYLOAD_BYTES_PER_FIELD_ELEMENT = 31
+BLS_MODULUS = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001
+VERSIONED_HASH_VERSION_KZG = 0x01
+BLOB_FORM_BYTES = 33 + 32 + 2
 COUNTER_BYTES = 16
 # ERC-8441's schemeId 3 separator: the opening's payment secret (ERC-KKKK Section 4), V5-13 to
 # V5-16.
@@ -420,6 +428,56 @@ def is_point(b: bytes) -> bool:
     return True
 
 
+def field_elements_per_ct() -> int:
+    """ERC-BBBB Section 3: ceil(1568 / 31) = 51."""
+    return -(-CT_BYTES // PAYLOAD_BYTES_PER_FIELD_ELEMENT)
+
+
+def max_index() -> int:
+    """ERC-BBBB Section 3: the last field element a ciphertext can start at."""
+    return FIELD_ELEMENTS_PER_BLOB - field_elements_per_ct()
+
+
+def place(blob: bytearray, index: int, ct: bytes) -> None:
+    """ERC-BBBB Section 3, the sender: ct from field element `index`, 31 bytes into bytes 1 to
+    31 of each, byte 0 zero, and the bytes after ct zero."""
+    assert len(blob) == BYTES_PER_BLOB and len(ct) == CT_BYTES and 0 <= index <= max_index()
+    for j in range(field_elements_per_ct()):
+        chunk = ct[PAYLOAD_BYTES_PER_FIELD_ELEMENT * j:PAYLOAD_BYTES_PER_FIELD_ELEMENT * (j + 1)]
+        fe = b"\x00" + chunk.ljust(PAYLOAD_BYTES_PER_FIELD_ELEMENT, b"\x00")
+        at = BYTES_PER_FIELD_ELEMENT * (index + j)
+        blob[at:at + BYTES_PER_FIELD_ELEMENT] = fe
+
+
+def ct_at(blob: bytes, index: int) -> bytes:
+    """ERC-BBBB Section 3, the scanner: bytes 1 to 31 of field elements index .. index + 50,
+    concatenated, cut to 1568 bytes. Byte 0 and the bytes after ct are ignored."""
+    assert len(blob) == BYTES_PER_BLOB and 0 <= index <= max_index()
+    payload = b"".join(blob[BYTES_PER_FIELD_ELEMENT * (index + j) + 1:
+                            BYTES_PER_FIELD_ELEMENT * (index + j + 1)]
+                       for j in range(field_elements_per_ct()))
+    return payload[:CT_BYTES]
+
+
+def blob_form_of(scheme_id: int, ephemeral_pub_key: bytes, metadata: bytes) -> dict:
+    """ERC-BBBB Sections 4 and 9, from the prose: which form a schemeId 3 announcement is.
+
+    The calldata form is ERC-8441's 1601-byte epk || ct. The blob form is 67 bytes,
+    epk || versioned_hash || u16be(index), with a valid compressed epk, a version byte of 0x01
+    and an index of at most 4045. Each needs metadata[0]. Anything else, and anything under
+    another schemeId, is a skip."""
+    if scheme_id != 3 or len(metadata) < 1:
+        return {"form": "skip"}
+    e = ephemeral_pub_key
+    if len(e) == 33 + CT_BYTES and is_point(e[:33]):
+        return {"form": "calldata form"}
+    if len(e) == BLOB_FORM_BYTES and is_point(e[:33]) and e[33] == VERSIONED_HASH_VERSION_KZG:
+        index = int.from_bytes(e[65:67], "big")
+        if index <= max_index():
+            return {"form": "blob form", "index": index}
+    return {"form": "skip"}
+
+
 def note_outcomes(k: bytes, label: bytes, lookahead: int, notes: list[bytes]) -> list[dict]:
     """ERC-NNNN Section 5 with ERC-PPPP Section 6's window, from the prose.
 
@@ -469,7 +527,7 @@ def entry_decision(entry: bytes, base: int) -> tuple[bool, bool]:
 
 
 def channel_rows(t1: dict) -> dict[str, dict]:
-    """Every row of Sections 2 to 5: they all start from V5-12's channel key."""
+    """Every row of Sections 2 to 6: each starts from V5-12's key or V5-14's opening."""
     v: dict[str, dict] = {}
     en = t1["encapsulation"][0]
     ek = bytes.fromhex(en["ek"])
@@ -959,6 +1017,312 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                                     "missed it with no way to get its channel back"}}
 
     # ----------------------------------------------------------------------------------
+    # VB-01..VB-05 -- blob delivery (ERC-BBBB), V5-14's opening with its ct in a blob. The
+    # versioned hash is a placeholder: no KZG arithmetic here, and none in the reference.
+    # ----------------------------------------------------------------------------------
+    vh = (bytes([VERSIONED_HASH_VERSION_KZG])
+          + hashlib.sha256(b"ERC-BBBB test vectors: a placeholder, not a KZG commitment")
+          .digest()[1:])
+    vh_is = ("a placeholder, 0x01 || SHA256(\"ERC-BBBB test vectors: a placeholder, not a KZG "
+             "commitment\")[1..32]: not the versioned hash of VB-01's blob, whose KZG "
+             "commitment these rows do not compute")
+    fe_per_ct = field_elements_per_ct()
+    blob_index = 7
+    blob = bytearray(BYTES_PER_BLOB)
+    place(blob, blob_index, ct_v)
+    blob = bytes(blob)
+    span = slice(BYTES_PER_FIELD_ELEMENT * blob_index,
+                 BYTES_PER_FIELD_ELEMENT * (blob_index + fe_per_ct))
+    fes = [blob[span][BYTES_PER_FIELD_ELEMENT * j:BYTES_PER_FIELD_ELEMENT * (j + 1)]
+           for j in range(fe_per_ct)]
+    assert fe_per_ct == 51 and max_index() == 4045
+    assert all(fe[0] == 0 and int.from_bytes(fe, "big") < BLS_MODULUS for fe in fes)
+    assert ct_at(blob, blob_index) == ct_v
+    assert not any(blob[:span.start]) and not any(blob[span.stop:])
+    padding = fe_per_ct * PAYLOAD_BYTES_PER_FIELD_ELEMENT - CT_BYTES
+    assert padding == 13 and not any(fes[-1][BYTES_PER_FIELD_ELEMENT - padding:])
+
+    def first_out_of_range(chunks: list[bytes]) -> dict:
+        j = next(j for j, c in enumerate(chunks) if int.from_bytes(c, "big") >= BLS_MODULUS)
+        return {"field_element": j, "value": hx(chunks[j])}
+
+    contiguous = [ct_v[32 * j:32 * (j + 1)] for j in range(CT_BYTES // 32)]
+    zero_last = [ct_v[31 * j:31 * (j + 1)].ljust(31, b"\x00") + b"\x00" for j in range(fe_per_ct)]
+    v["VB-01"] = {"claim": "a ciphertext in a blob takes 51 field elements from its index, 31 "
+                           "bytes into bytes 1 to 31 of each, with byte 0 zero and the 13 "
+                           "bytes after the ciphertext zero",
+                  "given": {"ct": hx(ct_v),
+                            "ct_is": f"V5-14's: the c of ACVP decapsulation tcId {dv['tcId']}",
+                            "index": blob_index},
+                  "expect": {"field_elements_from": blob_index,
+                             "field_elements": [hx(fe) for fe in fes],
+                             "padding_bytes": padding,
+                             "bls_modulus": f"{BLS_MODULUS:064x}",
+                             "every_field_element_below_the_modulus": True,
+                             "blob_elsewhere": "zero"},
+                  "wrong": {"thirty_two_bytes_per_field_element": first_out_of_range(contiguous),
+                            "zero_byte_last": first_out_of_range(zero_last),
+                            "note": "packing 32 ciphertext bytes per field element, or putting "
+                                    "the zero byte last: field elements are big-endian, and "
+                                    "the one shown is at or above the BLS12-381 modulus, so "
+                                    "the blob is invalid and no transaction carries it"}}
+
+    blob_form = epk + vh + blob_index.to_bytes(2, "big")
+    ds_blob = b"pq-stealth/hybrid-payment-blob/v1"
+    ss3_blob_ds = channel_key(ss_ec, ss_pq_v, epk, ct_v, viewing_pk_ec, ek_v, ds_blob)
+    calldata_form = {"schemeId": 3, "stealthAddress": hx(addr3_v),
+                     "ephemeralPubKey": hx(epk + ct_v), "metadata": hx(tag3_v)}
+    blob_announcement = {"schemeId": 3, "stealthAddress": hx(addr3_v),
+                         "ephemeralPubKey": hx(blob_form), "metadata": hx(tag3_v)}
+    le_index = int.from_bytes(blob_index.to_bytes(2, "little"), "big")
+    assert le_index <= max_index() and ct_at(blob, le_index) == bytes(CT_BYTES)
+    v["VB-02"] = {"claim": "the blob form is announce(3, address(ss_3), epk || versioned_hash "
+                           "|| u16be(index), view_tag(ss_3)): the calldata form's payment, "
+                           "with ct moved to the blob and its secret, address, view tag and "
+                           "channel key unchanged",
+                  "given": {"calldata_form": calldata_form,
+                            "calldata_form_is": "V5-14's opening",
+                            "versioned_hash": hx(vh), "versioned_hash_is": vh_is,
+                            "index": blob_index},
+                  "expect": {"blob_form": blob_announcement,
+                             "ephemeral_pub_key_bytes": len(blob_form),
+                             "ss_3": hx(ss3_v), "k_pairwise": hx(k_v),
+                             "same_as": "V5-14's ss_3, address, view tag and k_pairwise"},
+                  "wrong": {"index_little_endian": {
+                                "ephemeralPubKey": hx(epk + vh + blob_index.to_bytes(2, "little")),
+                                "reads_field_element": le_index,
+                                "ct_read": "1568 zero bytes: VB-01's blob is zero there"},
+                            "blob_domain_separator": {
+                                "domain_separator": ds_blob.decode(),
+                                "ss_3": hx(ss3_blob_ds),
+                                "stealthAddress": hx(address_of_ss(spending_pt, ss3_blob_ds))},
+                            "note": "a big-endian index read little-endian points elsewhere in "
+                                    "the blob; and a blob form with its own payment secret "
+                                    "pays an address no ERC-8441 scanner derives, and is not "
+                                    "the same payment as its calldata form, so announcing it "
+                                    "again in calldata does not recover it"}}
+
+    def form_case(name: str, scheme_id: int, e: bytes, md: bytes) -> tuple[dict, dict]:
+        return ({"name": name, "schemeId": scheme_id, "stealthAddress": hx(addr3_v),
+                 "ephemeralPubKey": hx(e), "metadata": hx(md)},
+                {"name": name, **blob_form_of(scheme_id, e, md)})
+
+    def with_index(i: int) -> bytes:
+        return blob_form[:65] + i.to_bytes(2, "big")
+
+    def with_version(b: int) -> bytes:
+        return blob_form[:33] + bytes([b]) + blob_form[34:]
+
+    off_curve = b"\x02" + b"\xff" * 32
+    assert not is_point(off_curve)
+    cases = [form_case(*c) for c in [
+        ("blob form", 3, blob_form, tag3_v),
+        ("blob form, token metadata", 3, blob_form, tag3_v + b"\xee" * 56),
+        ("calldata form", 3, epk + ct_v, tag3_v),
+        ("empty", 3, b"", tag3_v),
+        ("33 bytes", 3, epk, tag3_v),
+        ("66 bytes", 3, blob_form[:66], tag3_v),
+        ("68 bytes", 3, blob_form + b"\x00", tag3_v),
+        ("1600 bytes", 3, (epk + ct_v)[:1600], tag3_v),
+        ("1602 bytes", 3, epk + ct_v + b"\x00", tag3_v),
+        ("index 4045", 3, with_index(4045), tag3_v),
+        ("index 4046", 3, with_index(4046), tag3_v),
+        ("index 65535", 3, with_index(65535), tag3_v),
+        ("version 0x00", 3, with_version(0x00), tag3_v),
+        ("version 0x02", 3, with_version(0x02), tag3_v),
+        ("epk off the curve", 3, off_curve + blob_form[33:], tag3_v),
+        ("no metadata", 3, blob_form, b""),
+        ("schemeId 5", 5, blob_form, tag3_v),
+        ("schemeId 1", 1, blob_form, tag3_v),
+    ]]
+    v["VB-03"] = {"claim": "a schemeId 3 announcement is the calldata form at 1601 bytes, the "
+                           "blob form at 67 with version byte 0x01 and an index of at most "
+                           "4045, and otherwise a skip; the blob form is schemeId 3's alone",
+                  "given": {"announcements": [c for c, _ in cases],
+                            "built_from": "VB-02's blob form and V5-14's opening"},
+                  "expect": {"forms": [f for _, f in cases]},
+                  "wrong": {"note": "reading a 67-byte field under schemeId 5, where only an "
+                                    "empty one is a memo; accepting an index past 4045, whose "
+                                    "ciphertext would run off the blob; or accepting another "
+                                    "version, whose commitment this form does not define"}}
+
+    ct_off_by_one = ct_at(blob, blob_index + 1)
+    assert ct_off_by_one == ct_v[31:] + bytes(31)
+    v["VB-04"] = {"claim": "a scanner reads ct from the blob the announcement names, at its "
+                           "index, and matches the payment as ERC-KKKK Section 6 does; with no "
+                           "blob of that versioned hash in the announcement's block the "
+                           "announcement is a skip, and with the blob unobtainable it is held "
+                           "unresolved and nothing is reported",
+                  "given": {"blob_form": blob_announcement,
+                            "blob_is": "VB-01's: zero except field elements 7 to 57",
+                            "recipient_is": "V5-14's",
+                            "acvp_decapsulation_tcId": dv["tcId"]},
+                  "expect": {"ct_read_is": "V5-14's ct",
+                             "ss_3": hx(ss3_v), "view_tag": hx(tag3_v),
+                             "address": hx(addr3_v), "k_pairwise": hx(k_v),
+                             "first_memo": {"counter": 1, "stealthAddress": hx(addr1_v),
+                                            "metadata": hx(tag1_v)},
+                             "by_lookup": {
+                                 "read": "match at counter 0, channel opened",
+                                 "not_in_block": "skip",
+                                 "unavailable": "held unresolved, nothing reported"}},
+                  "wrong": {"index_off_by_one": {
+                                "index": blob_index + 1,
+                                "ct_read": "ct[31..1568] followed by 31 zero bytes"},
+                            "note": "reading another field element than the index names gives "
+                                    "other bytes, which decapsulate to a pseudorandom ss_pq "
+                                    "and open nothing. Treating an unobtainable blob as a skip "
+                                    "is the other error: the payment is then lost for good, "
+                                    "where holding it lets it be recovered"}}
+
+    # VB-05: unresolved announcements and their recovery, run from the prose. The recipient
+    # holds V5-14's KEM key, which NIST gives in expanded form with one ciphertext, ct_v, and
+    # its ss_pq: every delivery below carries ct_v, and a wrong one differs in epk or in the
+    # held announcement's address. A wrong ct under that key has no NIST ss_pq (PLAN).
+    v_scalar = int.from_bytes(v_ec_seed, "big")
+
+    def authenticates(entry: dict, epk_d: bytes, ct_d: bytes) -> bool:
+        """ERC-KKKK Section 6 for delivered data against a held announcement's fields."""
+        assert ct_d == ct_v, "only ct_v has a NIST ss_pq under this recipient's key"
+        ss_ec_d = vp.mul(v_scalar, vp.decode_compressed(epk_d))[0].to_bytes(32, "big")
+        _, tag_d, addr_d = erc8441_payment(ss_ec_d, ss_pq_v, epk_d, ct_d, viewing_pk_ec,
+                                           ek_v, spending_pt)
+        return tag_d == entry["tag"] and addr_d == entry["addr"]
+
+    held_forms = {"honest": {"epk": epk, "vh": vh, "index": blob_index, "tag": tag3_v,
+                             "addr": addr3_v},
+                  "lie": {"epk": epk, "vh": vh, "index": blob_index, "tag": tag3_v,
+                          "addr": lie}}
+    deliveries = {"epk_ct": epk + ct_v, "flipped_epk_ct": flipped + ct_v}
+
+    def recovery(steps: list[dict]) -> tuple[list[str], int]:
+        channels: dict[bytes, dict] = {}
+        held: list[tuple[int, dict]] = []
+        out = []
+
+        def resolve(data: bytes) -> tuple[int, dict] | None:
+            for at, (block, entry) in enumerate(held):
+                if entry["epk"] == data[:33] and authenticates(entry, data[:33], data[33:]):
+                    return held.pop(at)
+            return None
+
+        for st in steps:
+            item = st["item"]
+            if item == "blob form, blob unavailable":
+                entry = held_forms[st["announcement"]]
+                if any(e == entry for _, e in held):
+                    first = next(b for b, e in held if e == entry)
+                    out.append(f"held already, from block {first}")
+                else:
+                    held.append((st["block"], entry))
+                    out.append("held unresolved, nothing reported")
+            elif item == "memo at counter 1":
+                ch = channels.get(k_v)
+                if ch is None:
+                    out.append("skip: no open channel")
+                    continue
+                _, t, a = payment(k_v, 1, spending_pt)
+                assert (t, a) == (tag1_v, addr1_v)
+                if 1 in ch["matched"]:
+                    out.append("skip")
+                else:
+                    ch["matched"].add(1)
+                    out.append("match at counter 1")
+            elif item == "delivered":
+                found = resolve(deliveries[st["data"]])
+                if found is None:
+                    out.append("skip: authenticates against nothing held")
+                elif k_v in channels:
+                    out.append("skip: the channel is already open, and the held "
+                               "announcement is resolved")
+                else:
+                    channels[k_v] = {"matched": {0}}
+                    out.append(f"match at counter 0, channel opened, rescan from block "
+                               f"{found[0]}")
+            elif item == "calldata form":
+                assert authenticates(held_forms["honest"], epk, ct_v)
+                opened_now = k_v not in channels
+                channels.setdefault(k_v, {"matched": {0}})
+                text = ("match at counter 0, channel opened" if opened_now
+                        else "skip: the channel is already open")
+                if resolve(epk + ct_v) is not None:
+                    text += ", and the held announcement is resolved"
+                out.append(text)
+            elif item == "verified blob":
+                named = [(b, e) for b, e in held if e["vh"] == vh]
+                held[:] = [(b, e) for b, e in held if e["vh"] != vh]
+                texts = []
+                for block, entry in named:
+                    ct_d = ct_at(blob, entry["index"])
+                    if not authenticates(entry, entry["epk"], ct_d):
+                        texts.append("decided: skip")
+                    elif k_v in channels:
+                        texts.append("decided: the channel is already open")
+                    else:
+                        channels[k_v] = {"matched": {0}}
+                        texts.append(f"match at counter 0, channel opened, rescan from "
+                                     f"block {block}")
+                out.append("; ".join(texts) if texts else "nothing held names it")
+            else:
+                raise AssertionError(item)
+        return out, len(held)
+
+    def unavailable(name: str, block: int) -> dict:
+        return {"item": "blob form, blob unavailable", "announcement": name, "block": block}
+
+    sequences = {
+        "late_delivery": [unavailable("honest", 100),
+                          {"item": "memo at counter 1"},
+                          {"item": "delivered", "data": "epk_ct"},
+                          {"item": "memo at counter 1"},
+                          {"item": "calldata form"}],
+        "announced_again_in_calldata": [unavailable("honest", 100),
+                                        {"item": "calldata form"},
+                                        {"item": "delivered", "data": "epk_ct"}],
+        "wrong_data": [unavailable("lie", 100),
+                       {"item": "delivered", "data": "epk_ct"},
+                       {"item": "delivered", "data": "flipped_epk_ct"}],
+        "archived_blob": [unavailable("honest", 100),
+                          unavailable("honest", 140),
+                          {"item": "verified blob"}],
+    }
+    results = {name: recovery(steps) for name, steps in sequences.items()}
+    assert results["late_delivery"][0][2].endswith("rescan from block 100")
+    assert results["wrong_data"][1] == 1
+    v["VB-05"] = {"claim": "a held announcement reports nothing until data delivered for it "
+                           "authenticates under ERC-KKKK Section 6: epk || ct from anyone, the "
+                           "same payment announced again in the calldata form, or a blob "
+                           "checked against its versioned hash. Data that does not "
+                           "authenticate leaves it held, and the channel is opened once",
+                  "given": {"held": {
+                                "honest": blob_announcement,
+                                "lie": {**blob_announcement, "stealthAddress": hx(lie)}},
+                            "held_are": "VB-02's blob form, and the same with V5-14's lying "
+                                        "address",
+                            "delivered": {name: hx(d) for name, d in deliveries.items()},
+                            "delivered_are": "V5-14's epk || ct; and the same ct after V5-12c's "
+                                             "epk, its parity byte flipped",
+                            "calldata_form": calldata_form,
+                            "memo_at_counter_1": {"schemeId": 5,
+                                                  "stealthAddress": hx(addr1_v),
+                                                  "ephemeralPubKey": "",
+                                                  "metadata": hx(tag1_v)},
+                            "verified_blob_is": "VB-01's blob, checked against the versioned "
+                                                "hash by the caller",
+                            "recipient_is": "V5-14's",
+                            "sequences": [{"name": name, "steps": steps}
+                                          for name, steps in sequences.items()]},
+                  "expect": {"k_pairwise": hx(k_v),
+                             "outcomes": [{"name": name, "outcomes": out, "held_after": n}
+                                          for name, (out, n) in results.items()]},
+                  "wrong": {"note": "reporting a held announcement as a payment, or as no "
+                                    "payment, before anything authenticates; dropping it when "
+                                    "delivered data fails to authenticate, which lets anyone "
+                                    "who sends wrong data first cancel the recovery; or "
+                                    "reporting the payment again when the calldata form and "
+                                    "the delivered data both arrive"}}
+
+    # ----------------------------------------------------------------------------------
     # V5-17..V5-19 -- the reply stream (ERC-WWWW Section 9), from V5-12's key and an
     # initiator's reply key. No KEM.
     # ----------------------------------------------------------------------------------
@@ -1242,12 +1606,13 @@ def channel_rows(t1: dict) -> dict[str, dict]:
     return v
 
 
-# Sections 2 to 5 share one builder. Its rows depend on one another (V5-01 to V5-09, V5-17 to
-# V5-19 and the VN rows start from V5-12's key), and splitting them would split that dependency
+# Sections 2 to 6 share one builder. Its rows depend on one another (V5-01 to V5-09, V5-17 to
+# V5-19 and the VN rows start from V5-12's key, and the VB rows from V5-14's opening), and
+# splitting them would split that dependency
 # across builders. Each group emits only the rows the plan lists under it, and `main` runs each
 # builder once.
 BUILDERS = {"1": lambda t1: group_1(), "2": channel_rows, "3": channel_rows, "4": channel_rows,
-            "5": channel_rows}
+            "5": channel_rows, "6": channel_rows}
 
 
 def canonical(row) -> str:

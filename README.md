@@ -21,13 +21,14 @@ schemeId 3).
 |---|---|
 | keys, registered once via ERC-6538 | ERC-8441's meta-address under schemeId 3, `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)` = **1 634 B**; under schemeId 5, the list of base schemes = **1 B** (`0x03`) |
 | opening, once per channel | an ERC-8441 payment, unchanged: `epk ‖ ct` 1 601 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 602 B** |
+| opening in the blob form (ERC-BBBB, if the recipient opts in) | the same payment: `epk ‖ versioned_hash ‖ index` 67 B in `ephemeralPubKey`, `view_tag` 1 B = **68 B**, with `ct` in an EIP-4844 blob |
 | memo, each later payment | empty `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 B** |
-| announcement gas, Prague | schemeId 3 opening **88 170**, schemeId 5 memo **26 961** |
+| announcement gas, Prague | schemeId 3 opening **88 170**, or **29 169** in the blob form plus its blob gas; schemeId 5 memo **26 961** |
 | first-time registration gas | schemeId 3 meta-address **1 240 259** (ERC-8441's own), schemeId 5 entry **47 181** |
 | a whole payment (announce, fund, spend) | schemeId 3 opening **130 170**, schemeId 5 memo **68 961** |
 
 The all-nonzero classical baseline is 28 313 gas for a 34 B announcement, so an opening
-costs 3.11x a classical announcement and a memo 0.95x. In exchange, both sides keep a channel
+costs 3.11x a classical announcement, 1.03x in the blob form before its blob gas, and a memo 0.95x. In exchange, both sides keep a channel
 key and a counter per channel, and a channel has no forward secrecy.
 
 The same channel key carries traffic in both directions. The responder can pay the initiator
@@ -35,7 +36,15 @@ back with memos on a second stream, the reply stream, once the initiator has sen
 key; and either side can send the other encrypted notes, short AES-256-GCM-SIV ciphertexts
 that need no address and no particular delivery mechanism. The reply key travels in a note.
 
-The specification is four drafts, split as `spec/ARCHITECTURE.md` describes:
+An opening's ML-KEM ciphertext can also travel in an EIP-4844 blob instead of calldata. The
+blob form is the same ERC-8441 payment, under the same keys and domain separators, and opens the
+same channel; only the announcement's `ephemeralPubKey` changes, to name the blob. A blob is
+pruned after about 18 days, so a scanner holds an announcement whose blob it cannot obtain,
+reports nothing for it, and resolves it when the ciphertext is delivered again by anyone and
+authenticates against the announced address. A sender uses the blob form only for a recipient
+that has opted in.
+
+The specification is five drafts, split as `spec/ARCHITECTURE.md` describes:
 
 | draft | what it specifies | vectors |
 |---|---|---|
@@ -43,6 +52,7 @@ The specification is four drafts, split as `spec/ARCHITECTURE.md` describes:
 | ERC-WWWW, `spec/ERC-WWWW-schemeid5.md` | schemeId 5, stealth payments on a channel: the memo, its match test, the discovery entry, the reply stream, and the gas figures | `section-1.json`, `section-2.json` |
 | ERC-KKKK, `spec/ERC-KKKK-erc8441-channel-keys.md` | the key-source profile for ERC-8441's schemeId 3: every schemeId 3 payment opens a channel | `section-4.json` |
 | ERC-NNNN, `spec/ERC-NNNN-channel-notes.md` | encrypted notes on a channel: the note key and tag, the note, its match test, and the reply-key note | `section-5.json` |
+| ERC-BBBB, `spec/ERC-BBBB-erc8441-blob-delivery.md` | blob delivery for ERC-8441 payments: the ciphertext's layout in a blob, the 67-byte blob form, the scanner, and recovery once the blob is pruned | `section-6.json` |
 
 They are drafts: none has an ERC number or a `discussions-to` thread yet, and `schemeId` 5 is
 not reserved with the ERC-5564 authors.
@@ -51,12 +61,12 @@ not reserved with the ERC-5564 authors.
 
 | path | what it is |
 |---|---|
-| `spec/ERC-*.md` | the four drafts, in the ERCs repository format; their links resolve once each is at `ERCS/erc-NNNN.md` with its vector files (table above) under `assets/eip-NNNN/vectors/` |
+| `spec/ERC-*.md` | the five drafts, in the ERCs repository format; their links resolve once each is at `ERCS/erc-NNNN.md` with its vector files (table above) under `assets/eip-NNNN/vectors/` |
 | `spec/ARCHITECTURE.md` | a non-normative design note: how the draft splits into a pairwise core, key-source and usage profiles (SAP is one), delivery, a registry and a suite registry, and how that maps to the secparam note's §7.1 |
 | `crates/core` | errors, the delegation check, the deterministic seed streams used by the vectors and the harness, and schemeId 3's `StealthScheme` trait |
 | `crates/ec` | secp256k1: SEC1 decoding, ECDH, scalar and point addition, the address |
 | `crates/kem` | ML-KEM-1024, over `ml-kem`, checked against NIST's own ACVP cases |
-| `crates/channel` | the channel, split as `spec/ARCHITECTURE.md` describes: the pairwise core (`pairwise`, ERC-PPPP): stream secrets, the sender's counter, the scanner's window, role tags; the SAP usage profile, schemeId 5 (`sap`, ERC-WWWW): the payment and reply streams, memos, the discovery entry, the sender's and scanner's channels, persistence, the spend key, the reply-key rule; the encrypted-note usage profile (`notes`, ERC-NNNN): note keys and tags, sealing and opening, the note sender and scanner, the reply-key note; and the schemeId 3 key source (`scheme3`, ERC-KKKK): ERC-8441's keys, combiner, payment and match, and the channel key |
+| `crates/channel` | the channel, split as `spec/ARCHITECTURE.md` describes: the pairwise core (`pairwise`, ERC-PPPP): stream secrets, the sender's counter, the scanner's window, role tags; the SAP usage profile, schemeId 5 (`sap`, ERC-WWWW): the payment and reply streams, memos, the discovery entry, the sender's and scanner's channels, persistence, the spend key, the reply-key rule; the encrypted-note usage profile (`notes`, ERC-NNNN): note keys and tags, sealing and opening, the note sender and scanner, the reply-key note; the schemeId 3 key source (`scheme3`, ERC-KKKK): ERC-8441's keys, combiner, payment and match, and the channel key; and blob delivery for its openings (`blob`, ERC-BBBB): the layout, the blob form, and held announcements and their recovery |
 | `vectors/` | the fixtures, each row saying what it pins and which wrong output it catches |
 | `harness/` | the gas harnesses: real transactions against the pinned contracts, with their receipts |
 | `tools/` | fixture generation, size derivation, and offline snapshot/document checks |
@@ -82,7 +92,7 @@ python3 tools/run_selftests.py
 python3 tools/gen_vectors.py --check
 ```
 
-`cargo test` runs the unit tests and `crates/channel/src/spec_vectors.rs`, which runs all 35
+`cargo test` runs the unit tests and `crates/channel/src/spec_vectors.rs`, which runs all 40
 committed vector rows through the implementation, and RFC 8452's AES-256-GCM-SIV vectors through
 the AEAD it uses.
 `run_selftests.py` runs the three `tools/test-*.py` scripts (sizes, vector generator, snapshot and docs).
@@ -102,8 +112,8 @@ The committed receipts were measured on Anvil from Foundry 1.5.1-stable (see `ha
 The fixtures are generated from `tools/vecprim.py`, `tools/gcmsiv.py` and `tools/gen_vectors.py`,
 which are **independent** from the reference implementation that they test:
 the payment secrets, the scanner's window, the discovery entry, the reply stream and its key
-rule, the notes, the schemeId 3 profile and the replay rules are implemented once in Python
-from the specification and once in Rust.
+rule, the notes, the schemeId 3 profile, the replay rules, and the blob layout and recovery are
+implemented once in Python from the specification and once in Rust.
 For ML-KEM: the ciphertexts are of **NIST's own ACVP file**, vendored at `vectors/tier1/`.
 For AES-256-GCM-SIV: `tools/gcmsiv.py` is written from RFC 8452 in the standard library, the
 reference uses the `aes-gcm-siv` crate, and both are checked against **RFC 8452's own
@@ -192,8 +202,11 @@ label, so its keys are not the schemeId 3 fixture's.
 It is one way to meet ERC-8441's key-generation rules, not part of either standard.
 
 A sender that keeps a channel should also keep the opening's `epk ‖ ct` (1 601 B), so it can
-re-deliver the opening to a recipient who missed it (spec Sections 2.6 and 3.3, and the
-non-normative "Ciphertext transport, re-delivery and key rotation").
+re-deliver the opening to a recipient who missed it (ERC-KKKK Section 5, ERC-PPPP Section 7, and
+ERC-KKKK's non-normative "Ciphertext transport, re-delivery and key rotation"). For an opening
+in the blob form this is the cheapest recovery once the blob is pruned, and the recipient should
+keep each matched payment's `ct` or `ss_3`, since its seed no longer recovers them after that
+(ERC-BBBB Sections 6 and 7).
 
 ## Licence
 

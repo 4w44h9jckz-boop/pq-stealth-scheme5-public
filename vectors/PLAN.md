@@ -1,4 +1,4 @@
-# Conformance vector plan — pairwise channels, schemeId 5 payments, the schemeId 3 key source and encrypted notes
+# Conformance vector plan — pairwise channels, schemeId 5 payments, the schemeId 3 key source, encrypted notes and blob delivery
 
 ## 1. Each test vector is explainable
 
@@ -43,7 +43,8 @@ generator runs no KEM, so the rows use three keys:
   initiator's reply key `reply_sk = 0x61…61`.
 - **V5-14, V5-15 and V5-16** take an ACVP decapsulation case, whose `dk` exists only in
   expanded form, as the recipient's KEM key, and give `ss_pq` for an implementation that holds
-  keys as `(d, z)` seeds.
+  keys as `(d, z)` seeds. The blob rows VB-01 to VB-05 carry V5-14's opening in ERC-BBBB's
+  blob form, so they need no further KEM case.
 
 ---
 
@@ -127,7 +128,21 @@ test, and the reply-key note. Every row starts from V5-12's key; the AEAD is
 | VN-06 | each direction has its own stream: a note on one never matches the other's window | one body at counter 1 on both streams | each window: the other party's note matches at 1, its own is a skip | one label for both directions, which makes the two parties' notes byte-identical |
 | VN-07 | a note under 25 bytes is a skip; an unknown or reserved type is matched and not acted on; a reply-key note carries no key if its body is not a valid compressed point or it is on the reply stream | 24 bytes; types `00` and `07`; type `02` with an off-curve and a 32-byte body; type `02` with a valid key on the reply stream | skip; then matches at 1 to 4 with no reply key; the reply-stream note matched with no reply key | raising on a short note; leaving an unknown type's counter in the window; taking a key from a malformed body or from the responder |
 
-## 7. Deliverables, in order
+## 7. Section6 — blob delivery (ERC-BBBB)
+
+ERC-BBBB Sections 3 to 7: the layout of a ciphertext in a blob, the 67-byte blob form, which
+form an announcement is, the scanner with and without the blob, and recovery. Every row uses
+V5-14's opening and recipient. The versioned hash is a placeholder (Section 9).
+
+| id | claim | given | expect | wrong |
+|---|---|---|---|---|
+| VB-01 | a ciphertext takes 51 field elements from its index, 31 bytes into bytes 1 to 31 of each, byte 0 zero and the 13 bytes after it zero | V5-14's `ct`, index 7 | the 51 field elements, each below the BLS12-381 modulus; the blob zero elsewhere | 32 bytes per field element, or the zero byte last: either puts a field element at or above the modulus, which no blob may carry |
+| VB-02 | the blob form is `announce(3, address(ss_3), epk ‖ versioned_hash ‖ u16be(index), view_tag(ss_3))`, the calldata form's payment with `ct` moved | V5-14's opening, a placeholder versioned hash, index 7 | the 67-byte `ephemeralPubKey`; V5-14's `ss_3`, address, view tag and `k_pairwise` | the index little-endian, which reads zeros; a blob-only domain separator, which pays an address no ERC-8441 scanner derives |
+| VB-03 | an announcement is the calldata form at 1601 bytes, the blob form at 67 with version `0x01` and an index of at most 4045, and otherwise a skip; the blob form is schemeId 3's alone | 18 announcements: each length near both forms, indices 4045, 4046 and 65535, versions `00` and `02`, an off-curve `epk`, no metadata, schemeIds 5 and 1 | the form of each, and its index | reading a 67-byte field under schemeId 5; accepting an index whose ciphertext runs off the blob |
+| VB-04 | a scanner reads `ct` at the announcement's index and matches the payment as ERC-KKKK does; no blob of that hash in the block is a skip; an unobtainable blob is held and reports nothing | VB-02's blob form, VB-01's blob, V5-14's recipient | V5-14's `ct`, the match at counter 0 and its channel, the first memo at counter 1; skip; held | an index off by one, which reads `ct[31..]` and zeros; treating an unobtainable blob as a skip, which loses the payment |
+| VB-05 | a held announcement reports nothing until delivered data authenticates: `epk ‖ ct` from anyone, the calldata form announced again, or a blob checked against its hash; data that does not authenticate leaves it held, and the channel opens once | four sequences: late delivery with a rescan, the calldata form first, wrong data, an archived blob | each step's outcome, and how many stay held | reporting before anything authenticates; dropping a held announcement on wrong data; reporting the payment twice |
+
+## 8. Deliverables, in order
 
 1. `tools/gen_vectors.py`: standalone, Python standard library only, with its arithmetic in
    `tools/vecprim.py` and its AEAD in `tools/gcmsiv.py`. It imports nothing from the
@@ -136,7 +151,7 @@ test, and the reply-key note. Every row starts from V5-12's key; the AEAD is
 2. `vectors/*.json`: the sets above, committed.
 3. `crates/channel/src/spec_vectors.rs`: runs every row through the reference implementation.
 
-## 8. What no fixture can check
+## 9. What no fixture can check
 
 | | why a fixture cannot reach it |
 |---|---|
@@ -146,3 +161,5 @@ test, and the reply-key note. Every row starts from V5-12's key; the AEAD is
 | the master-recovery hazard | an assertion about what an implementation must not disclose |
 | recovery with a wider window | a choice of the recovering scanner; the reference tests it as a unit |
 | what a repeated note counter reveals (ERC-NNNN Section 8, item 4) | a property of two notes under one key; the reference's sender takes each counter once, unit-tested |
+| a blob's KZG commitment and versioned hash (ERC-BBBB Section 4) | the commitment needs EIP-4844's trusted setup, which neither the generator nor the reference carries; a consensus client checks a blob against its versioned hash, and the rows use a placeholder hash |
+| a wrong ciphertext delivered for a held announcement (ERC-BBBB Section 7) | V5-14's KEM key is NIST's expanded `dk`, with one ciphertext and its `ss_pq`, so another ciphertext's implicit-rejection value under it is not NIST's; the reference tests the case with keys it generates, unit-tested |

@@ -226,6 +226,15 @@ pub fn verified_ek(kem_seed: &[u8], registered: &[u8]) -> Result<Vec<u8>, Error>
     Ok(ek)
 }
 
+impl Scanner {
+    /// The recipient's spending point, from the meta-address: the payee of the channels this
+    /// scanner opens.
+    #[must_use]
+    pub fn spending(&self) -> CompressedPoint {
+        self.spending
+    }
+}
+
 /// Check `tracking` against `meta` and cache what scanning reuses. §6.
 ///
 /// # Errors
@@ -489,17 +498,26 @@ fn finish_open(
 /// `book` already holds returns [`None`] and changes nothing. A replay re-delivers an opening
 /// to a scanner that missed it, and opens the channel there.
 pub fn admit(book: &mut ScannerChannels, scanner: &Scanner, opening: &Opening) -> Option<Match> {
+    let m = authenticate(scanner, opening)?;
+    book.open(&m.channel_key, scanner.spending).then_some(m)
+}
+
+/// §6 without the book: match ERC-8441's payment and, on a match, derive its channel key.
+/// Opens nothing and reports nothing; [`admit`] is this, then [`ScannerChannels::open`].
+///
+/// For deciding whether data delivered for an opening authenticates (ERC-PPPP §7), as
+/// [`crate::blob::UnresolvedOpenings`] does, apart from whether its channel is already open.
+pub fn authenticate(scanner: &Scanner, opening: &Opening) -> Option<Match> {
     let ss_ec = pqsa_ec::ecdh(&scanner.viewing_ec_seed, &opening.epk).ok()?;
     let ss_pq = MlKem1024::decapsulate(&scanner.kem_seed, &opening.ct).ok()?;
-    let m = match_secrets(
+    match_secrets(
         &ss_ec,
         &ss_pq,
         opening,
         &scanner.viewing_pk_ec,
         &scanner.ek,
         &scanner.spending,
-    )?;
-    book.open(&m.channel_key, scanner.spending).then_some(m)
+    )
 }
 
 /// §6 from the two shared secrets on: ERC-8441's payment secret, its view tag, its address,

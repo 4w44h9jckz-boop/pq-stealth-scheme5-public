@@ -1,5 +1,6 @@
 //! Unit tests. The conformance vectors run in `spec_vectors.rs`.
 
+use super::blob::{self, BlobLookup, UnresolvedOpenings};
 use super::notes::*;
 use super::pairwise::*;
 use super::sap::*;
@@ -987,4 +988,371 @@ fn note_types_redact_secrets() {
     fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
     assert_zeroize_on_drop(&n.body);
     assert_zeroize_on_drop(&out.to_bytes());
+}
+
+// --- blob delivery (ERC-BBBB) -----------------------------------------------------------
+
+/// A versioned hash for tests. Not a KZG commitment's: the crate never computes one.
+fn test_versioned_hash(tag: u8) -> blob::VersionedHash {
+    let mut vh = [tag; 32];
+    vh[0] = blob::VERSIONED_HASH_VERSION_KZG;
+    vh
+}
+
+/// The fixture's opening in the blob form, at `index` of a blob holding nothing else.
+fn blob_fixture(index: u16) -> (Scanner, Opening, blob::Announcement, Vec<u8>) {
+    let (_, _, scanner, opening, _) = fixture();
+    let mut data = vec![0u8; blob::BYTES_PER_BLOB];
+    blob::place(&mut data, index, opening.ct()).unwrap();
+    let announcement = blob::Announcement::of(&opening, test_versioned_hash(0xb1), index).unwrap();
+    (scanner, opening, announcement, data)
+}
+
+#[test]
+fn the_blob_layout_constants() {
+    assert_eq!(blob::BYTES_PER_BLOB, 131_072);
+    assert_eq!(blob::FIELD_ELEMENTS_PER_CT, 51);
+    assert_eq!(blob::FIELD_ELEMENTS_PER_CT * 31 - MlKem1024::CT_BYTES, 13);
+    assert_eq!(blob::MAX_INDEX, 4045);
+    assert_eq!(blob::CTS_PER_BLOB, 80);
+    assert_eq!(blob::EPHEMERAL_PUB_KEY_BYTES, 67);
+}
+
+#[test]
+fn a_ct_round_trips_through_a_blob_at_every_edge() {
+    let ct: Vec<u8> = (0..MlKem1024::CT_BYTES)
+        .map(|i| (i * 31 + 7) as u8 | 0x80)
+        .collect();
+    for index in [0, 1, 51, blob::MAX_INDEX] {
+        let mut data = vec![0xffu8; blob::BYTES_PER_BLOB];
+        blob::place(&mut data, index, &ct).unwrap();
+        assert_eq!(blob::ct_at(&data, index).unwrap(), ct, "index {index}");
+        let start = usize::from(index) * 32;
+        let span = &data[start..start + 51 * 32];
+        // Byte 0 of every field element is zero, so each is below the BLS12-381 modulus.
+        assert!(span.chunks(32).all(|fe| fe[0] == 0));
+        // The 13 bytes after ct are zero; outside the span nothing was touched.
+        assert!(
+            span[50 * 32 + 1 + (MlKem1024::CT_BYTES - 50 * 31)..]
+                .iter()
+                .all(|&b| b == 0)
+        );
+        assert!(data[..start].iter().all(|&b| b == 0xff));
+        assert!(data[start + 51 * 32..].iter().all(|&b| b == 0xff));
+    }
+    let mut data = vec![0u8; blob::BYTES_PER_BLOB];
+    let past = blob::MAX_INDEX + 1;
+    assert_eq!(blob::place(&mut data, past, &ct), Err(Error::Malformed));
+    assert_eq!(blob::ct_at(&data, past), None);
+    assert_eq!(blob::place(&mut data[1..], 0, &ct), Err(Error::Malformed));
+    assert_eq!(blob::place(&mut data, 0, &ct[1..]), Err(Error::Malformed));
+    assert_eq!(blob::ct_at(&data[1..], 0), None);
+}
+
+#[test]
+fn eighty_cts_share_one_blob() {
+    let mut data = vec![0u8; blob::BYTES_PER_BLOB];
+    let cts: Vec<Vec<u8>> = (0..blob::CTS_PER_BLOB)
+        .map(|n| vec![n as u8 + 1; MlKem1024::CT_BYTES])
+        .collect();
+    for (n, ct) in cts.iter().enumerate() {
+        blob::place(&mut data, (n * blob::FIELD_ELEMENTS_PER_CT) as u16, ct).unwrap();
+    }
+    for (n, ct) in cts.iter().enumerate() {
+        let index = (n * blob::FIELD_ELEMENTS_PER_CT) as u16;
+        assert_eq!(&blob::ct_at(&data, index).unwrap(), ct);
+    }
+}
+
+#[test]
+fn ct_at_ignores_byte_0_and_the_padding() {
+    let (_, opening, announcement, mut data) = blob_fixture(9);
+    let start = 9 * 32;
+    data[start] = 0x01;
+    data[start + 50 * 32 + 31] = 0xaa;
+    assert_eq!(blob::ct_at(&data, 9).unwrap(), opening.ct());
+    assert_eq!(announcement.opening_in(&data).unwrap(), opening);
+}
+
+#[test]
+fn versioned_hash_is_eip_4844s() {
+    let commitment = [0x42u8; 48];
+    let vh = blob::versioned_hash(&commitment);
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(commitment);
+    assert_eq!(vh[0], 0x01);
+    assert_eq!(&vh[1..], &digest[1..]);
+}
+
+#[test]
+fn blob_form_wire_shape_and_skips() {
+    let (_, opening, announcement, _) = blob_fixture(7);
+    let (addr, epk, metadata) = announcement.to_bytes();
+    assert_eq!(addr, opening.stealth_address);
+    assert_eq!(epk.len(), 67);
+    assert_eq!(&epk[..33], opening.epk.as_bytes());
+    assert_eq!(&epk[33..65], &announcement.versioned_hash);
+    assert_eq!(&epk[65..], &[0, 7]);
+    assert_eq!(metadata, opening.view_tag);
+    let parse = |id: u64, e: &[u8], m: &[u8]| blob::Announcement::from_event(id, &addr, e, m);
+    assert_eq!(parse(3, &epk, &metadata), Some(announcement.clone()));
+    let mut token = metadata.clone();
+    token.extend([0xee; 56]);
+    assert_eq!(parse(3, &epk, &token), Some(announcement.clone()));
+    // The blob form is schemeId 3's alone, and the calldata parser refuses it.
+    assert_eq!(parse(5, &epk, &metadata), None);
+    assert_eq!(parse(1, &epk, &metadata), None);
+    assert!(Opening::from_event(3, &addr, &epk, &metadata).is_none());
+    assert!(Memo::from_event(5, &addr, &epk, &metadata).is_none());
+    // ... and the calldata form is not a blob form.
+    let (_, calldata, _) = opening.to_bytes();
+    assert_eq!(parse(3, &calldata, &metadata), None);
+    assert_eq!(parse(3, &epk, &[]), None);
+    for len in [0, 33, 66, 68, 1600, 1601, 1602] {
+        let mut e = epk.clone();
+        e.resize(len, 0);
+        assert_eq!(parse(3, &e, &metadata), None, "length {len}");
+    }
+    for (index, ok) in [(4045u16, true), (4046, false), (u16::MAX, false)] {
+        let mut e = epk.clone();
+        e[65..].copy_from_slice(&index.to_be_bytes());
+        assert_eq!(parse(3, &e, &metadata).is_some(), ok, "index {index}");
+    }
+    for version in [0x00u8, 0x02, 0xff] {
+        let mut e = epk.clone();
+        e[33] = version;
+        assert_eq!(parse(3, &e, &metadata), None, "version {version:#04x}");
+    }
+    let mut e = epk.clone();
+    e[..33].copy_from_slice(&OFF_CURVE);
+    assert_eq!(parse(3, &e, &metadata), None);
+    assert_eq!(
+        blob::Announcement::of(&opening, test_versioned_hash(0xb1), 4046),
+        Err(Error::Malformed)
+    );
+    let mut wrong_version = test_versioned_hash(0xb1);
+    wrong_version[0] = 0x02;
+    assert_eq!(
+        blob::Announcement::of(&opening, wrong_version, 7),
+        Err(Error::Malformed)
+    );
+}
+
+#[test]
+fn the_blob_form_is_the_same_payment_and_channel() {
+    let (scanner, opening, announcement, data) = blob_fixture(7);
+    let mut calldata_book = ScannerChannels::default();
+    let by_calldata = scheme3::admit(&mut calldata_book, &scanner, &opening).unwrap();
+    let mut book = ScannerChannels::default();
+    let mut unresolved = UnresolvedOpenings::default();
+    let by_blob = blob::admit(
+        &mut book,
+        &mut unresolved,
+        &scanner,
+        100,
+        &announcement,
+        BlobLookup::Read(&data),
+    )
+    .unwrap();
+    assert_eq!(by_blob.stealth_address, by_calldata.stealth_address);
+    assert_eq!(*by_blob.shared_secret, *by_calldata.shared_secret);
+    assert_eq!(*by_blob.channel_key, *by_calldata.channel_key);
+    assert_eq!(by_blob.counter, 0);
+    assert!(unresolved.is_empty());
+    // A replay of the blob form, or the calldata form after it, reports nothing again.
+    for again in [
+        blob::admit(
+            &mut book,
+            &mut unresolved,
+            &scanner,
+            101,
+            &announcement,
+            BlobLookup::Read(&data),
+        ),
+        scheme3::admit(&mut book, &scanner, &opening),
+    ] {
+        assert!(again.is_none());
+    }
+    assert_eq!(book.len(), 1);
+}
+
+#[test]
+fn a_wrong_index_or_a_foreign_recipient_opens_nothing() {
+    let (scanner, _, announcement, mut data) = blob_fixture(7);
+    // Another ciphertext to the same recipient sits beside it.
+    let (meta, _, _) = scheme3::keygen(&seed128()).unwrap();
+    let (other, _) = scheme3::open(&meta, &[0x44; 64]).unwrap();
+    blob::place(&mut data, 58, other.ct()).unwrap();
+    let mut book = ScannerChannels::default();
+    let mut unresolved = UnresolvedOpenings::default();
+    for index in [6u16, 8, 58] {
+        let mut shifted = announcement.clone();
+        shifted.index = index;
+        let got = blob::admit(
+            &mut book,
+            &mut unresolved,
+            &scanner,
+            1,
+            &shifted,
+            BlobLookup::Read(&data),
+        );
+        assert!(got.is_none(), "index {index}");
+    }
+    let (stranger_meta, _, stranger_tracking) = scheme3::keygen(&stranger()).unwrap();
+    let stranger_scanner = scheme3::bind(&stranger_tracking, &stranger_meta).unwrap();
+    let got = blob::admit(
+        &mut book,
+        &mut unresolved,
+        &stranger_scanner,
+        1,
+        &announcement,
+        BlobLookup::Read(&data),
+    );
+    assert!(got.is_none());
+    assert!(book.is_empty() && unresolved.is_empty());
+    // A blob that is not in the announcement's block is a skip, not a hold.
+    let got = blob::admit(
+        &mut book,
+        &mut unresolved,
+        &scanner,
+        1,
+        &announcement,
+        BlobLookup::NotInBlock,
+    );
+    assert!(got.is_none() && unresolved.is_empty());
+}
+
+#[test]
+fn an_unobtainable_blob_is_held_and_reports_nothing_until_delivered() {
+    let (scanner, opening, announcement, _) = blob_fixture(7);
+    let (meta, _, _) = scheme3::keygen(&seed128()).unwrap();
+    let (other, _) = scheme3::open(&meta, &[0x44; 64]).unwrap();
+    let mut book = ScannerChannels::default();
+    let mut unresolved = UnresolvedOpenings::default();
+    let unavailable = BlobLookup::Unavailable;
+    assert!(
+        blob::admit(
+            &mut book,
+            &mut unresolved,
+            &scanner,
+            100,
+            &announcement,
+            unavailable
+        )
+        .is_none()
+    );
+    assert!(
+        blob::admit(
+            &mut book,
+            &mut unresolved,
+            &scanner,
+            140,
+            &announcement,
+            unavailable
+        )
+        .is_none()
+    );
+    assert_eq!(unresolved.len(), 1, "a replay is held once");
+    assert_eq!(
+        unresolved.iter().next().unwrap().block,
+        100,
+        "at its first block"
+    );
+    assert!(book.is_empty(), "nothing opened");
+
+    let (_, epk_ct, _) = opening.to_bytes();
+    let (_, other_epk_ct, _) = other.to_bytes();
+    // The right epk with another opening's ct; another opening entirely; a truncation.
+    let wrong_ct = [&epk_ct[..33], &other_epk_ct[33..]].concat();
+    for wrong in [&wrong_ct, &other_epk_ct, &epk_ct[..1600].to_vec()] {
+        assert!(blob::admit_delivered(&mut book, &mut unresolved, &scanner, wrong).is_none());
+        assert_eq!(unresolved.len(), 1, "wrong data leaves it held");
+    }
+    let (block, m) = blob::admit_delivered(&mut book, &mut unresolved, &scanner, &epk_ct).unwrap();
+    assert_eq!((block, m.counter), (100, 0));
+    assert!(unresolved.is_empty() && book.len() == 1);
+    // Delivered again, or announced again in calldata: one channel, nothing reported twice.
+    assert!(blob::admit_delivered(&mut book, &mut unresolved, &scanner, &epk_ct).is_none());
+    assert!(scheme3::admit(&mut book, &scanner, &opening).is_none());
+}
+
+#[test]
+fn a_calldata_re_announcement_resolves_a_held_announcement() {
+    let (scanner, opening, announcement, _) = blob_fixture(7);
+    let mut book = ScannerChannels::default();
+    let mut unresolved = UnresolvedOpenings::default();
+    blob::admit(
+        &mut book,
+        &mut unresolved,
+        &scanner,
+        100,
+        &announcement,
+        BlobLookup::Unavailable,
+    );
+    // The sender announces the same payment in the calldata form: it is matched as ERC-KKKK's,
+    // and its epk || ct, tried against what is held, resolves the blob form without a second
+    // report.
+    let m = scheme3::admit(&mut book, &scanner, &opening).unwrap();
+    assert_eq!(m.counter, 0);
+    let (_, epk_ct, _) = opening.to_bytes();
+    assert!(blob::admit_delivered(&mut book, &mut unresolved, &scanner, &epk_ct).is_none());
+    assert!(unresolved.is_empty());
+    assert_eq!(book.len(), 1);
+}
+
+#[test]
+fn a_held_announcement_with_a_lying_address_stays_held() {
+    let (scanner, opening, mut announcement, _) = blob_fixture(7);
+    announcement.stealth_address[0] ^= 0x01;
+    let mut book = ScannerChannels::default();
+    let mut unresolved = UnresolvedOpenings::default();
+    blob::admit(
+        &mut book,
+        &mut unresolved,
+        &scanner,
+        5,
+        &announcement,
+        BlobLookup::Unavailable,
+    );
+    let (_, epk_ct, _) = opening.to_bytes();
+    assert!(blob::admit_delivered(&mut book, &mut unresolved, &scanner, &epk_ct).is_none());
+    assert_eq!(unresolved.len(), 1);
+    assert!(book.is_empty());
+}
+
+#[test]
+fn a_verified_blob_decides_every_announcement_that_names_it() {
+    let (scanner, opening, announcement, mut data) = blob_fixture(7);
+    let (stranger_meta, _, _) = scheme3::keygen(&stranger()).unwrap();
+    let (foreign, _) = scheme3::open(&stranger_meta, &[0x55; 64]).unwrap();
+    blob::place(&mut data, 58, foreign.ct()).unwrap();
+    let vh = announcement.versioned_hash;
+    let foreign_announcement = blob::Announcement::of(&foreign, vh, 58).unwrap();
+    let elsewhere = blob::Announcement::of(&opening, test_versioned_hash(0xc2), 0).unwrap();
+    let mut book = ScannerChannels::default();
+    let mut unresolved = UnresolvedOpenings::default();
+    for (block, a) in [
+        (10, &foreign_announcement),
+        (11, &announcement),
+        (12, &elsewhere),
+    ] {
+        blob::admit(
+            &mut book,
+            &mut unresolved,
+            &scanner,
+            block,
+            a,
+            BlobLookup::Unavailable,
+        );
+    }
+    assert_eq!(unresolved.len(), 3);
+    let found = blob::admit_verified_blob(&mut book, &mut unresolved, &scanner, &vh, &data);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].0, found[0].1.counter), (11, 0));
+    // Both announcements naming the blob are decided; the third names another blob.
+    assert_eq!(unresolved.len(), 1);
+    assert_eq!(unresolved.iter().next().unwrap().announcement, elsewhere);
+    assert_eq!(book.len(), 1);
+    assert!(
+        blob::admit_verified_blob(&mut book, &mut unresolved, &scanner, &vh, &data[1..]).is_empty()
+    );
 }

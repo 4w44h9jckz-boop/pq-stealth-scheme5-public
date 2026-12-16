@@ -24,7 +24,8 @@ A usage profile specifies what each secret is used for and how a message is reco
 This ERC states what each kind of profile has to guarantee.
 [ERC-KKKK](./eip-KKKK.md) specifies a key-source profile for [ERC-8441](./eip-8441.md)'s `schemeId` 3,
 [ERC-WWWW](./eip-WWWW.md) a usage profile, [ERC-5564](./eip-5564.md)'s `schemeId` 5, for stealth payments,
-and [ERC-NNNN](./eip-NNNN.md) a usage profile for encrypted notes.
+[ERC-NNNN](./eip-NNNN.md) a usage profile for encrypted notes,
+and [ERC-BBBB](./eip-BBBB.md) a delivery mechanism that carries ERC-KKKK's openings in blobs.
 
 ## Motivation
 
@@ -116,7 +117,8 @@ A profile MUST satisfy the following:
 
 One opening opens at most one channel.
 A profile for openings announced under an ERC-5564 `schemeId` `b` MUST NOT be applied to announcements under any other `schemeId`.
-ERC-KKKK specifies the profile for `schemeId` 3.
+ERC-KKKK specifies the profile for `schemeId` 3,
+and ERC-BBBB a form of its opening that places its ciphertext in an EIP-4844 blob, as item 6 allows.
 Profiles for other key sources can be specified by other ERCs.
 
 ### 4. Streams
@@ -261,6 +263,7 @@ A profile that specifies one MUST state:
 3. **Exposure.** What the mechanism shows observers, such as timing, size, the sending account, and a second delivery of the same data.
 
 A receiving party MUST accept a delivered opening only if it authenticates under its key-source profile (Section 3, item 2).
+ERC-BBBB specifies blob delivery for ERC-KKKK's openings, and states these three items for it.
 
 ### 10. Errors and skips
 

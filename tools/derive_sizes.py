@@ -55,12 +55,41 @@ TOKEN_METADATA = 4 + 20 + 32
 SPENDING_PK = 33          # secp256k1, SEC1 compressed
 VIEWING_PK_EC = 33
 
+# ---- EIP-4844, and ERC-BBBB's blob form of a schemeId 3 announcement --------------------
+FIELD_ELEMENTS_PER_BLOB = 4_096
+BYTES_PER_FIELD_ELEMENT = 32
+BYTES_PER_BLOB = FIELD_ELEMENTS_PER_BLOB * BYTES_PER_FIELD_ELEMENT
+GAS_PER_BLOB = 2**17      # EIP-4844's blob gas per blob. Priced by the blob fee market, and
+                          # not measured here: the announcement harness sends no blob.
+VERSIONED_HASH = 32       # EIP-4844: 0x01 || SHA256(KZG commitment)[1..32]
+BLOB_INDEX = 2            # ERC-BBBB Section 4: u16be, the field element `ct` starts at
+PAYLOAD_PER_FIELD_ELEMENT = BYTES_PER_FIELD_ELEMENT - 1   # ERC-BBBB Section 3: byte 0 is zero
+FIELD_ELEMENTS_PER_CT = -(-CT // PAYLOAD_PER_FIELD_ELEMENT)
+CT_PADDING = FIELD_ELEMENTS_PER_CT * PAYLOAD_PER_FIELD_ELEMENT - CT
+MAX_INDEX = FIELD_ELEMENTS_PER_BLOB - FIELD_ELEMENTS_PER_CT
+CTS_PER_BLOB = FIELD_ELEMENTS_PER_BLOB // FIELD_ELEMENTS_PER_CT
+BLOB_FORM = SEC1_COMPRESSED + VERSIONED_HASH + BLOB_INDEX
+
+# ERC-BBBB Section 3's figures, each derived above and quoted here as the document states it.
+BLOB_LAYOUT = {
+    "bytes per blob":                           (BYTES_PER_BLOB,          131_072),
+    "field elements per ciphertext":            (FIELD_ELEMENTS_PER_CT,        51),
+    "unused bytes after a ciphertext":          (CT_PADDING,                   13),
+    "highest index a ciphertext starts at":     (MAX_INDEX,                 4_045),
+    "ciphertexts per blob":                     (CTS_PER_BLOB,                 80),
+    "blob-form ephemeralPubKey":                (BLOB_FORM,                    67),
+}
+
 # Each is stated as its construction so that a change to one field cannot leave a total
 # behind.
 ANNOUNCE_ERC = {
     "schemeId 3 opening":        (SEC1_COMPRESSED + CT + VIEW_TAG,    1_602),
     "schemeId 3 opening, token metadata":
         (SEC1_COMPRESSED + CT + VIEW_TAG + TOKEN_METADATA,            1_658),
+    "schemeId 3 opening, blob form":
+        (BLOB_FORM + VIEW_TAG,                                           68),
+    "schemeId 3 opening, blob form, token metadata":
+        (BLOB_FORM + VIEW_TAG + TOKEN_METADATA,                         124),
     "schemeId 5 memo":           (VIEW_TAG,                               1),
     "schemeId 5 memo, token metadata":
         (VIEW_TAG + TOKEN_METADATA,                                      57),
@@ -79,6 +108,10 @@ SHAPES = {
     "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),
     "schemeId 3 opening, token metadata":
         (SEC1_COMPRESSED + CT,  VIEW_TAG + TOKEN_METADATA),
+    "schemeId 3 opening, blob form":
+        (BLOB_FORM,             VIEW_TAG),
+    "schemeId 3 opening, blob form, token metadata":
+        (BLOB_FORM,             VIEW_TAG + TOKEN_METADATA),
     "schemeId 5 memo":           (0,                     VIEW_TAG),
     "schemeId 5 memo, token metadata":
         (0,                     VIEW_TAG + TOKEN_METADATA),
@@ -91,6 +124,8 @@ SHAPES = {
 SHAPE_SCHEME_ID = {
     "schemeId 3 opening": 3,
     "schemeId 3 opening, token metadata": 3,
+    "schemeId 3 opening, blob form": 3,
+    "schemeId 3 opening, blob form, token metadata": 3,
     "schemeId 5 memo": 5,
     "schemeId 5 memo, token metadata": 5,
 }
@@ -181,7 +216,7 @@ def main() -> int:
     print("\nthe announcement payloads, from the same primitives")
     for name, (derived, quoted) in ANNOUNCE_ERC.items():
         mark = "ok" if derived == quoted else "MISMATCH"
-        print(f"  {name:<42}{derived:>6} B   spec {quoted:>6}   {mark}")
+        print(f"  {name:<48}{derived:>6} B   spec {quoted:>6}   {mark}")
         if derived != quoted:
             bad.append(f"{name}: derived {derived} != quoted {quoted}")
 
@@ -191,7 +226,7 @@ def main() -> int:
         total = epk_len + md_len
         quoted = ANNOUNCE_ERC[name][1]
         mark = "ok" if total == quoted else "MISMATCH"
-        print(f"  {name:<42}({epk_len:>4}, {md_len:>5})  = {total:>5} B   "
+        print(f"  {name:<48}({epk_len:>4}, {md_len:>5})  = {total:>5} B   "
               f"spec {quoted:>5}   {mark}")
         if total != quoted:
             bad.append(f"{name}: shape ({epk_len}, {md_len}) totals {total} "
@@ -214,6 +249,13 @@ def main() -> int:
         if SHAPES[pair[0]] != SHAPES[pair[1]]:
             bad.append(f"ERC-WWWW §7 declares {pair[0]} and {pair[1]} the same shape and they are "
                        f"{SHAPES[pair[0]]} and {SHAPES[pair[1]]}")
+
+    print("\nERC-BBBB's blob layout, from EIP-4844's blob and FIPS 203's ct")
+    for name, (derived, quoted) in BLOB_LAYOUT.items():
+        mark = "ok" if derived == quoted else "MISMATCH"
+        print(f"  {name:<48}{derived:>8}   spec {quoted:>8}   {mark}")
+        if derived != quoted:
+            bad.append(f"{name}: derived {derived} != quoted {quoted}")
 
     print("\ndelegation components compared -- (len / 32), one per 32-byte component")
     for name, (derived, quoted) in DELEGATION.items():

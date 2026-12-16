@@ -54,6 +54,34 @@
       }
     },
     {
+      "name": "scheme3_opening_blob_form",
+      "scheme_id": 3,
+      "kind": "real_sample_placeholder_hash",
+      "ephemeral_pub_key_bytes": 67,
+      "metadata_bytes": 1,
+      "payload_zero_bytes": 2,
+      "upper_bound_gas": 29193,
+      "transaction": {
+        "calldata_bytes": 324,
+        "zero_bytes": 229,
+        "gas_used": 29169
+      }
+    },
+    {
+      "name": "scheme3_opening_blob_form_token_metadata",
+      "scheme_id": 3,
+      "kind": "real_sample_placeholder_hash_plus_token",
+      "ephemeral_pub_key_bytes": 67,
+      "metadata_bytes": 57,
+      "payload_zero_bytes": 28,
+      "upper_bound_gas": 30337,
+      "transaction": {
+        "calldata_bytes": 356,
+        "zero_bytes": 231,
+        "gas_used": 30001
+      }
+    },
+    {
       "name": "scheme5_memo",
       "scheme_id": 5,
       "kind": "real_sample",
@@ -111,6 +139,26 @@
         "calldata_bytes": 1892,
         "zero_bytes": 1862,
         "gas_used": 51543
+      }
+    },
+    {
+      "name": "scheme3_opening_blob_form_execution_probe",
+      "for_case": "scheme3_opening_blob_form",
+      "kind": "zero_dynamic_fields_probe",
+      "transaction": {
+        "calldata_bytes": 324,
+        "zero_bytes": 295,
+        "gas_used": 28377
+      }
+    },
+    {
+      "name": "scheme3_opening_blob_form_token_metadata_execution_probe",
+      "for_case": "scheme3_opening_blob_form_token_metadata",
+      "kind": "zero_dynamic_fields_probe",
+      "transaction": {
+        "calldata_bytes": 356,
+        "zero_bytes": 327,
+        "gas_used": 28849
       }
     },
     {

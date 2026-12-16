@@ -436,7 +436,8 @@ Announcements are event logs and calldata, which are history, not state.
 The state a recipient adds is its ERC-6538 entries.
 With ERC-KKKK's key source, a recipient adds one storage slot to its ERC-8441 registration (Cost);
 a design in which `schemeId` 5 had its own keys would add a second 1634-byte meta-address.
-A key source that carried its ciphertext in a blob would reduce history, not state.
+Carrying the opening's ciphertext in a blob, as [ERC-BBBB](./eip-BBBB.md) specifies for ERC-KKKK's openings,
+reduces history, not state, and changes nothing in this ERC.
 
 ### Cost
 

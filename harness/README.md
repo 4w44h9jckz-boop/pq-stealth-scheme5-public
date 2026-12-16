@@ -5,8 +5,10 @@ using a fresh Prague Anvil, pinned ERC-5564 and ERC-6538 runtime bytecode, creat
 transactions, then reading receipt `gasUsed`.
 
 - `announcement`: standalone ERC-5564 `announce()` calls: the classical reference, the
-  fixture channel's opening (a schemeId 3 announcement) and its first memo (schemeId 5),
-  each also with ERC-5564's token metadata
+  fixture channel's opening (a schemeId 3 announcement), the same opening in ERC-BBBB's blob
+  form, and its first memo (schemeId 5), each also with ERC-5564's token metadata. The blob
+  form's versioned hash is a placeholder, and no blob is sent: its rows are the announcement's
+  gas alone, and blob gas is not measured
 - `registration`: first `registerKeys` on the canonical ERC-6538 registry, one fresh
   registrant per row: the classical reference, the recipient's schemeId 3 meta-address, and
   its one-byte schemeId 5 entry

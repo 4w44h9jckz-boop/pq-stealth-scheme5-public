@@ -2,12 +2,13 @@
 
 This note is not normative.
 It describes how the draft splits into modules.
-The specification is four documents, and nothing here changes what they require:
+The specification is five documents, and nothing here changes what they require:
 
 - [ERC-PPPP](./ERC-PPPP-pairwise-channels.md), pairwise channels: the core, C;
 - [ERC-WWWW](./ERC-WWWW-schemeid5.md), stealth payments on pairwise channels: the SAP usage profile, `schemeId` 5, with its reply stream;
 - [ERC-KKKK](./ERC-KKKK-erc8441-channel-keys.md), pairwise channel keys from ERC-8441 payments: a key-source profile, B;
-- [ERC-NNNN](./ERC-NNNN-channel-notes.md), encrypted notes on pairwise channels: a second usage profile.
+- [ERC-NNNN](./ERC-NNNN-channel-notes.md), encrypted notes on pairwise channels: a second usage profile;
+- [ERC-BBBB](./ERC-BBBB-erc8441-blob-delivery.md), blob delivery for ERC-8441 payments: a delivery mechanism, D, for ERC-KKKK's openings.
 
 A section number such as ERC-PPPP §7 refers to that document, and "Section 3.2" to this note.
 Where this note proposes something the specification does not say, it marks it **proposed**.
@@ -24,7 +25,7 @@ The first draft put five concerns under `schemeId` 5, in one document:
 
 They change for different reasons:
 
-- Moving the ML-KEM ciphertext into a blob changes delivery and nothing else.
+- Moving the ML-KEM ciphertext into a blob changes delivery and nothing else (ERC-BBBB).
 - Rotating a viewing key changes the registry and the key source, not the channels already open.
 - A shielded pool's payment notification wants the counter and the window, but not an ERC-5564 address.
   That notification is Step 1 of Kukreti, Gupta, Kaptchuk and Miers,
@@ -60,7 +61,7 @@ That is the aim of this split.
 | B, key-source profiles (the PKE handshake) | `k`, the two roles, recovery of `k` | ERC-PPPP §3 (the requirements); ERC-KKKK (the `schemeId` 3 profile) |
 | C, core (the symmetric pairwise state) | streams, counters, windows, state, backup | ERC-PPPP §2 and §4 to §7 |
 | usage profiles | what a stream secret is for, the match test, the wire format, what a reused counter costs | ERC-PPPP §8 (the requirements); SAP only: ERC-WWWW |
-| D, delivery | carrying messages for B and for the usage profiles | ERC-5564 logs; ERC-PPPP §3 item 6, §7 ("Re-delivery") and §9 |
+| D, delivery | carrying messages for B and for the usage profiles | ERC-5564 logs; ERC-BBBB, blobs for ERC-KKKK's openings; ERC-PPPP §3 item 6, §7 ("Re-delivery") and §9 |
 | E, suite registry | which key sources and usage profiles a recipient accepts | ERC-WWWW §3: the `schemeId` 5 entry lists key sources; SAP is implied |
 
 A stealth address protocol (SAP) is one usage profile.
@@ -314,7 +315,7 @@ A delivery mechanism states what ERC-PPPP §9 lists, items 1 to 3, and this note
 | delivery | carries | retention | anchor | status |
 |---|---|---|---|---|
 | ERC-5564 event log | ERC-8441 openings (a 1601-byte `ephemeralPubKey`); SAP memos | chain history, which EIP-4444 lets clients drop | the log itself | specified |
-| EIP-4844 blob | an opening's `ct` | about 18 days (4096 epochs) | the versioned hash, and the announcement's `stealthAddress` | requirement only (ERC-PPPP §3, item 6) |
+| EIP-4844 blob | an ERC-8441 opening's `ct`, in ERC-BBBB's blob form | about 18 days (4096 epochs) | the versioned hash, and the announcement's `stealthAddress` | specified (ERC-BBBB) |
 | mailbox, run by the recipient or hosted | openings delivered again; notes | the operator's choice | an announcement on chain | not specified |
 | out of band | openings delivered again; notes | none | an announcement on chain | re-delivery specified (ERC-PPPP §7) |
 
@@ -322,13 +323,28 @@ A key source's message is where the cost is.
 A schemeId 3 opening costs 88170 gas,
 while a schemeId 5 memo costs 26961 gas, which is already below a classical announcement (Cost).
 So delivery matters mostly for key-source messages.
+In ERC-BBBB's blob form the same schemeId 3 opening announces 68 bytes for 29169 gas,
+plus its share of a blob's blob gas, which is priced apart and not measured (ERC-BBBB, Cost).
 
 Delivery and detection are coupled.
 Under `schemeId` 3 the view tag needs `ct`.
-If `ct` moves to a blob, the announcement log alone does not tell a recipient which openings are its own
+With `ct` in a blob, the announcement log alone does not tell a recipient which openings are its own
 (ERC-KKKK's Rationale, "A recipient offline past the window").
-So a blob-carried key source must also give the recipient a way to detect its openings without the blob,
-such as a notification from the sender or a fetch of every blob in the gap.
+ERC-BBBB's answer has two parts:
+
+- **Inside the window,** a scanner reads the ciphertext of every blob-form announcement,
+  which is the bandwidth the calldata form already costs it, and decides each as ERC-KKKK does.
+  The tag stays a function of `ss_3`: a tag from ECDH alone would let a scanner skip blobs,
+  but would let a quantum adversary narrow every payment's recipient from the log.
+- **After it,** an announcement whose blob is gone is held unresolved and reports nothing.
+  It is resolved by `epk ‖ ct` delivered by anyone, by the same payment announced again in the calldata form,
+  or by a blob checked against its versioned hash (ERC-BBBB §7).
+  Wrong data leaves it held, so nobody can cancel a recovery by delivering first.
+
+Because the blob form is the same payment as the calldata form, under the same keys and separators,
+none of this touches the key source, the core or a usage profile.
+What it does cost is seed-only recovery: after the window, a recipient's seed and the chain no longer recompute a blob-form payment's secret,
+so the recipient keeps each matched payment's `ct` or `ss_3`, and opts in (ERC-BBBB §8 and Security Considerations).
 
 ## 7. A: registry, retrieval and rotation
 
@@ -374,7 +390,7 @@ Names such as ENS names or `user@domain` are a way to look up the same descripto
   Channels already open are unaffected, since `k` depends only on the opening
   (ERC-KKKK's Rationale, "Viewing-key rotation and delegation").
 - A recipient keeps an old decapsulation key while openings made to it may still arrive, late or delivered again (ERC-PPPP §7).
-  A blob-carried key source makes that period longer.
+  Openings in ERC-BBBB's blob form make that period longer, since they can arrive again long after the blob is gone.
 - Rotation does not revoke a delegated scanner.
   It keeps the keys of every channel opened while it held the tracking key
   (ERC-KKKK's Security Considerations, "Delegated scanning").
@@ -411,7 +427,7 @@ The contract stays as ERC-WWWW §3 states it: a sender MUST NOT start a stream t
 | Notifications moved off the ledger (Step 1), for example through Signal or MLS | a key source over D, then the note profile (Section 4.2); or the messenger as the key source (Section 5) | the note profile is specified (ERC-NNNN); the key sources are proposed |
 | A mailbox for a recipient who is offline | D: mailbox | not specified |
 | Spam filter: accept a notification only if its note is on the ledger | D, item 5: an opening delivered again must match its announcement on chain (ERC-PPPP §7) | specified, for openings |
-| A data-availability layer with a fixed expiry | D: blob | requirement only (ERC-PPPP §3, item 6) |
+| A data-availability layer with a fixed expiry | D: blob | specified for ERC-8441 openings (ERC-BBBB) |
 | Discovery with no registry: hand over the address and a contact | A: a meta-address passed out of band | allowed |
 | A registry mapping an address to a channel descriptor | A: the ERC-6538 entry; a commitment and URI (Section 7) | today's entry is specified; the commitment is proposed |
 | Self-certifying addresses `(H1(msk, skaddr), H3(desc))` | A: the commitment, held in the registry entry, not the address | partial |
@@ -442,7 +458,8 @@ On the secparam note's properties:
 ## 10. How the repository splits
 
 The code and the specification are split (steps 1 and 2 below),
-and step 3 added SAP's reply stream (ERC-WWWW §9) and the note profile (ERC-NNNN).
+step 3 added SAP's reply stream (ERC-WWWW §9) and the note profile (ERC-NNNN),
+and step 4 added blob delivery for ERC-8441's openings (ERC-BBBB).
 The first draft's sections went here:
 
 | first draft | now |
@@ -475,8 +492,9 @@ Three rows' notes changed, to cite the new sections.
 | V5-10 to V5-16: keys, combiner and opening | `section-4.json` | ERC-KKKK |
 | V5-17 to V5-19: the reply stream, its separation from the payment stream, the reply-key rule (step 3) | `section-2.json` | ERC-WWWW §9 |
 | VN-01 to VN-07: note keys, tags, notes, the window and the AEAD's decision (step 3) | `section-5.json` | ERC-NNNN |
+| VB-01 to VB-05: the blob layout, the blob form, which form an announcement is, the scanner, and recovery (step 4) | `section-6.json` | ERC-BBBB |
 
-Step 3 added these rows and changed none.
+Steps 3 and 4 added rows and changed none.
 The notes' AEAD is checked against RFC 8452's own vectors, vendored as a second tier-1 file:
 the generator's standard-library AES-256-GCM-SIV (`tools/gcmsiv.py`) on every run,
 and the reference's `aes-gcm-siv` crate in its tests.
@@ -488,7 +506,8 @@ The code in `crates/channel` is split this way:
 | `pairwise.rs` | C, the core, ERC-PPPP | `stream_secret`; `Counter`, a sender's counter on one stream; `Window`, a scanner's window on one stream; `SCAN_LOOKAHEAD`; the role tags |
 | `sap.rs` | SAP, `schemeId` 5, ERC-WWWW | the offset and view tag (ERC-WWWW §1); `Stream`, the payment and reply streams, and `payment_secret`, which is `stream_secret` under SAP's forward label; the registry entry (ERC-WWWW §3); `Memo`; `SenderChannel`, `ScannerChannel` and `ScannerChannels`, each on one stream; `Match`; `spend_key`; `ReplyKeys`, the rule of ERC-WWWW §9 |
 | `notes.rs` | the note profile, ERC-NNNN (step 3) | `Direction`, the two note streams; `note_key` and `note_tag`; `seal` and `open`; `Note`; `NoteSender`, `NoteScanner` and `NoteScanners` |
-| `scheme3.rs` | B, the ERC-8441 key source, ERC-KKKK | unchanged, apart from its imports and the stream a `Match` names |
+| `scheme3.rs` | B, the ERC-8441 key source, ERC-KKKK | unchanged, apart from its imports, the stream a `Match` names, and `authenticate`: §6's match without the book (step 4) |
+| `blob.rs` | D, blob delivery for ERC-8441 openings, ERC-BBBB (step 4) | the layout (`place`, `ct_at`); the blob form, `Announcement`; `admit` for a blob read, absent or unobtainable; `UnresolvedOpenings` and the three ways to resolve one |
 
 This differs from the first plan in two places:
 
@@ -517,7 +536,8 @@ Each step keeps every existing vector passing.
 1. Split the code into core, `sap` and a key-source module, with no change in behaviour. **Done.**
 2. Split the specification the same way, with no change to what it requires. **Done.**
 3. Add SAP's reply stream and the note profile, with new vectors. **Done.**
-4. Add a blob-carried ERC-8441 key source, with its detection and recovery paths (Section 6).
+4. Add blob delivery for ERC-8441's openings, with its detection and recovery paths (Section 6). **Done:** ERC-BBBB.
+   It is a delivery mechanism rather than a key source: the blob form is the same payment as the calldata form.
 5. Add the commitment-and-URI entry to A and E.
 
 ## 11. Decisions and open questions
@@ -529,6 +549,9 @@ Decided:
 - **SAP's forward stream keeps its label**, so the V5 vectors stand (Section 3.2).
 - **The reply key travels in a note**, authenticated to the channel, and two different reply keys on one channel stop replies (Section 3.2).
 - **Notes use AES-256-GCM-SIV with a zero nonce**, keyed per counter, so a reused counter shows only equality (Section 4.2).
+- **Blob carriage is delivery, not a key source.** ERC-BBBB's blob form is ERC-8441's payment with `ct` moved to a blob,
+  under the same keys and domain separators, so `schemeId` 5 holds no keys and is unchanged,
+  and the calldata form remains a fallback for the same payment (Section 6).
 
 Open:
 
@@ -539,3 +562,5 @@ Open:
 4. **Delegating one stream on its own.** This needs a key per stream, which changes SAP's derivation (Section 3.5).
 5. **ERC-8441's 1634-byte entry.** Whether it moves to a commitment is ERC-8441's decision (Section 7).
 6. **Forward secrecy within a channel.** Against whom it could hold, given that the seed re-derives every channel (Section 9).
+7. **The blob form's opt-in.** ERC-BBBB requires the recipient's signal before a sender uses the blob form, and does not define it.
+   It belongs with the `schemeId` 3 registration: in ERC-8441 itself, or as a capability in the descriptor of Section 7.

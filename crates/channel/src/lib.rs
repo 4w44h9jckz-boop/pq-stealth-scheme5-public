@@ -1,7 +1,7 @@
 //! schemeId 5: a pairwise stealth-address channel. A sender and a recipient who already share
 //! a 32-byte channel key pay each other with one-byte memos.
 //!
-//! Specification: four documents, one per module. `spec/ARCHITECTURE.md` describes the split.
+//! Specification: five documents, one per module. `spec/ARCHITECTURE.md` describes the split.
 //!
 //! | module | specified by | in `spec/ARCHITECTURE.md` | what it holds |
 //! |---|---|---|---|
@@ -9,13 +9,15 @@
 //! | [`sap`] | ERC-WWWW, `spec/ERC-WWWW-schemeid5.md` | the SAP usage profile, schemeId 5 | the offset and view tag (§1), the payment and reply streams (§2, §9), the registry entry (§3), memos, the sender's and scanner's channels, the spend key, the reply-key rule |
 //! | [`notes`] | ERC-NNNN, `spec/ERC-NNNN-channel-notes.md` | the encrypted-note usage profile | note keys and tags (§3), sealing and opening, the note sender and scanner, the reply-key note |
 //! | [`scheme3`] | ERC-KKKK, `spec/ERC-KKKK-erc8441-channel-keys.md` | a key-source profile (B) | ERC-8441's keys, combiner, payment and match, and the channel key |
+//! | [`blob`] | ERC-BBBB, `spec/ERC-BBBB-erc8441-blob-delivery.md` | a delivery mechanism (D) | the ciphertext's layout in a blob, the blob form of a schemeId 3 announcement, and held announcements and their recovery |
 //!
 //! A bare section number in a module is its own document's.
 //!
 //! A key source hands the channel a key and the recipient's spending point:
 //! [`sap::SenderChannel::new`] on the sender's side, [`sap::ScannerChannels::open`] on the
 //! recipient's. [`scheme3`] is the key source for ERC-8441's schemeId 3: every schemeId 3
-//! payment opens a channel, and its announcement is unchanged.
+//! payment opens a channel, and its announcement is unchanged. [`blob`] carries the same payment
+//! with its ciphertext in an EIP-4844 blob, and recovers it once the blob is pruned.
 //!
 //! The same key carries traffic the other way. The initiator sends a reply key in a note
 //! ([`notes::NoteSender::send_reply_key`]) and scans SAP's reply stream
@@ -26,6 +28,7 @@
 //! | | opening | later payments | account |
 //! |---|---|---|---|
 //! | ERC-KKKK's schemeId 3 key source | a schemeId 3 payment, 1 602 B, unchanged | **1 B** memo, the view tag | plain EOA |
+//! | the same, in ERC-BBBB's blob form | the same payment, 68 B, with `ct` in a blob | **1 B** memo, the view tag | plain EOA |
 //!
 //! # Role separation
 //!
@@ -99,6 +102,7 @@ macro_rules! redacted_debug {
     };
 }
 
+pub mod blob;
 pub mod notes;
 pub mod pairwise;
 pub mod sap;

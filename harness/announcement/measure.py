@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
 from pathlib import Path
 import sys
 
@@ -35,6 +36,14 @@ OUT = Path(__file__).resolve().parent / "measured.json"
 FIXED_STEALTH = bytes.fromhex("6dbb67f21b650304b5f459833188f52db07c2b43")
 # The amount in the token-metadata row: 1 ETH, the value `harness/payment` funds.
 TOKEN_METADATA_AMOUNT = 10**18
+# The blob form's versioned hash (ERC-BBBB Section 4). A placeholder of the right shape, version
+# byte 0x01 then 31 bytes of SHA-256 output: the harness sends no blob, and the announcement's
+# gas depends only on these bytes, not on what they commit to.
+BLOB_VERSIONED_HASH = (
+    b"\x01" + hashlib.sha256(b"harness: a placeholder, not a KZG commitment").digest()[1:]
+)
+# The field element the opening's `ct` starts at: 0, the first ciphertext in a blob.
+BLOB_INDEX = 0
 
 
 @dataclass(frozen=True)
@@ -77,8 +86,13 @@ def _send(url: str, case: Case, *, zero_payload: bool = False) -> dict[str, int]
 
 def _cases(context: Context) -> list[Case]:
     """schemeId 1 for reference, then the fixture channel's opening (a schemeId 3
-    announcement) and its first memo (schemeId 5), each alone and with ERC-5564's token
-    metadata.
+    announcement), the same opening in ERC-BBBB's blob form, and its first memo (schemeId 5),
+    each alone and with ERC-5564's token metadata.
+
+    The blob form is the fixture opening with `ct` replaced by a versioned hash and an index:
+    its `epk`, view tag and `stealthAddress` are real, and its versioned hash is a placeholder
+    (`BLOB_VERSIONED_HASH`). The row is the announcement's gas alone; the blob it names would
+    be carried by the same transaction and paid for in blob gas, which is not measured.
 
     schemeId 1 has no fixture -- ERC-5564 does not say what a classical announcement's bytes
     are, so there is nothing to derive one from -- and its row is therefore CONSTRUCTED: a
@@ -100,8 +114,16 @@ def _cases(context: Context) -> list[Case]:
             _nonzero(1),
         )
     ]
+    opening = fixture.opening
+    blob_form = replace(
+        opening,
+        ephemeral_pub_key=opening.ephemeral_pub_key[:33]
+        + BLOB_VERSIONED_HASH
+        + BLOB_INDEX.to_bytes(2, "big"),
+    )
     for label, shape_name, payment in (
-        ("scheme3_opening", "schemeId 3 opening", fixture.opening),
+        ("scheme3_opening", "schemeId 3 opening", opening),
+        ("scheme3_opening_blob_form", "schemeId 3 opening, blob form", blob_form),
         ("scheme5_memo", "schemeId 5 memo", fixture.memo),
     ):
         shape = derive_sizes.SHAPES[shape_name]
@@ -113,11 +135,13 @@ def _cases(context: Context) -> list[Case]:
             raise RuntimeError(f"fixture {label} does not match its wire shape")
         if (len(payment.ephemeral_pub_key), len(payment.metadata + token)) != token_shape:
             raise RuntimeError(f"token-metadata {label} does not match its wire shape")
+        # The blob form's versioned hash is a placeholder, and its kind says so.
+        kind = "real_sample_placeholder_hash" if payment is blob_form else "real_sample"
         cases += [
             Case(
                 label,
                 payment.scheme_id,
-                "real_sample",
+                kind,
                 payment.stealth_address,
                 payment.ephemeral_pub_key,
                 payment.metadata,
@@ -125,7 +149,7 @@ def _cases(context: Context) -> list[Case]:
             Case(
                 f"{label}_token_metadata",
                 derive_sizes.SHAPE_SCHEME_ID[token_shape_name],
-                "real_sample_plus_token",
+                f"{kind}_plus_token",
                 payment.stealth_address,
                 payment.ephemeral_pub_key,
                 payment.metadata + token,
@@ -231,20 +255,20 @@ def render(artifact: dict) -> str:
     lines = [
         "ERC-5564 announcement gas, canonical runtime, Prague",
         "",
-        f"{'case':<38}{'kind':<24}{'payload':>9}{'gasUsed':>10}{'rule':>10}"
+        f"{'case':<42}{'kind':<40}{'payload':>9}{'gasUsed':>10}{'rule':>10}"
         f"{'all-nonzero':>13}",
-        "-" * 104,
+        "-" * 124,
     ]
     for result in artifact["results"]:
         primary = result["transaction"]
         lines.append(
-            f"{result['name']:<38}{result['kind']:<24}"
+            f"{result['name']:<42}{result['kind']:<40}"
             f"{result['ephemeral_pub_key_bytes'] + result['metadata_bytes']:>9}"
             f"{primary['gas_used']:>10}"
             f"{('floor' if floor_binds(primary) else 'standard'):>10}"
             f"{result['upper_bound_gas']:>13}"
         )
-    lines += ["-" * 104,
+    lines += ["-" * 124,
               "all-nonzero is DERIVED from the row beside it, not a second measurement."]
     return "\n".join(lines)
 

@@ -70,7 +70,7 @@ HDR = "| id | claim | given | expect | wrong |\n|---|---|---|---|---|\n"
 
 # Every supported section, empty: a plan must name all of them, so a case about one section
 # starts from this and fills that one in.
-EMPTY = {"1": [], "2": [], "3": [], "4": [], "5": []}
+EMPTY = {"1": [], "2": [], "3": [], "4": [], "5": [], "6": []}
 
 
 def only(**groups: list[str]) -> dict[str, list[str]]:
@@ -212,7 +212,7 @@ def main() -> int:
     print("\nthe supported group set is fail-closed")
     import gen_vectors as gv  # noqa: E402  -- always present; it is the tool under test
     case("the generator supports exactly the shipped sections", gv.GROUPS,
-         ("1", "2", "3", "4", "5"))
+         ("1", "2", "3", "4", "5", "6"))
     rc, out = run(tree(plan_of(**{"1": ["V1-01"]})))
     case("a missing supported section exits 1", rc, 1)
     case("and names the missing section", "missing supported section(s): Section2" in out, True)
@@ -236,7 +236,7 @@ def main() -> int:
     print("\na withdrawn or reserved plan row is neither emitted nor missing")
     # Group §1 is rendered LAST so the appended rows belong to it -- plan_of emits groups
     # in keyword order and a row line joins the group above it.
-    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "1": ["V1-01"]})
+    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "6": [], "1": ["V1-01"]})
     plan += "| V1-90 | ~~a struck-through claim~~ | — | — | **WITHDRAWN.** |\n"
     plan += "| V1-91 | **no vector — deliberately.** a reserved slot | — | — | a vector |\n"
     root = tree(plan)
@@ -251,7 +251,7 @@ def main() -> int:
     # The rule is claim-cell-scoped and case-sensitive: a LIVE row whose failure column
     # mentions "the withdrawn rule" must still be built -- the false positive that scoping
     # exists to prevent. V1-92 is live, unbuilt, and must therefore FAIL the run as missing.
-    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "1": ["V1-01"]})
+    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "6": [], "1": ["V1-01"]})
     plan += "| V1-92 | a live claim | g | e | the withdrawn rule does not apply |\n"
     rc, out = run(tree(plan))
     case("a live row mentioning 'withdrawn' in its failure column is NOT skipped",
@@ -304,10 +304,48 @@ def main() -> int:
     rc, out = run(tree(plan_of(**only(**{"2": ["VN-01"], "5": ["VN-01"]}))))
     case("a VN id listed in two sections exits 1", rc, 1)
 
+    print("\nthe blob layout, against EIP-4844's published constants")
+    # EIP-4844's BLS_MODULUS in decimal, as the EIP prints it, and its version byte.
+    case("BLS_MODULUS", gv.BLS_MODULUS,
+         52435875175126190479447740508185965837690552500527637822603658699938581184513)
+    case("VERSIONED_HASH_VERSION_KZG", gv.VERSIONED_HASH_VERSION_KZG, 0x01)
+    case("FIELD_ELEMENTS_PER_BLOB and BYTES_PER_BLOB",
+         (gv.FIELD_ELEMENTS_PER_BLOB, gv.BYTES_PER_BLOB), (4096, 131072))
+    case("a ciphertext spans 51 field elements, from 0 to 4045",
+         (gv.field_elements_per_ct(), gv.max_index()), (51, 4045))
+    ct = bytes((7 * i + 1) % 256 for i in range(gv.CT_BYTES))
+    blob = bytearray(b"\xff" * gv.BYTES_PER_BLOB)
+    gv.place(blob, 4045, ct)
+    case("place then ct_at round-trips at the last index", gv.ct_at(bytes(blob), 4045), ct)
+    case("and every field element it wrote starts with a zero byte",
+         all(blob[32 * j] == 0 for j in range(4045, 4096)), True)
+    case("and leaves the field elements before it alone", blob[32 * 4045 - 1], 0xff)
+    blob[32 * 4045] = 0x01
+    case("ct_at ignores byte 0", gv.ct_at(bytes(blob), 4045), ct)
+    form = vp.encode_compressed(vp.G) + b"\x01" + bytes(31) + (4045).to_bytes(2, "big")
+    case("a 67-byte field under schemeId 3 is the blob form",
+         gv.blob_form_of(3, form, b"\x00"), {"form": "blob form", "index": 4045})
+    case("and under schemeId 5 it is not",
+         gv.blob_form_of(5, form, b"\x00"), {"form": "skip"})
+    case("index 4046 is a skip",
+         gv.blob_form_of(3, form[:65] + (4046).to_bytes(2, "big"), b"\x00"),
+         {"form": "skip"})
+
+    print("\nthe blob rows' VB ids parse, and ship in Section6 alone")
+    root = tree(plan_of(**only(**{"6": ["VB-01", "VB-05"]})))
+    rc, out = run(root)
+    case("a plan with VB rows runs", rc, 0)
+    case("and Section6's file holds them",
+         sorted(json.loads((root / "vectors/section-6.json").read_text())["vectors"]),
+         ["VB-01", "VB-05"])
+    rc, out = run(tree(plan_of(**only(**{"4": ["VB-01"], "6": ["VB-01"]}))))
+    case("a VB id listed in two sections exits 1", rc, 1)
+
     print("\nevery KEM value traces to the vendored file")
     root = tree(plan_of(**only(**{"2": ["V5-05"],
                                   "4": ["V5-10", "V5-12", "V5-12a", "V5-13", "V5-14", "V5-15",
-                                        "V5-16"]})))
+                                        "V5-16"],
+                                  "6": ["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"]})))
     run(root)
     acvp = json.loads((root / "vectors/tier1/ml-kem-1024-acvp.json").read_text())
     known = {x["ek"] for x in acvp["keygen"]}
@@ -317,7 +355,8 @@ def main() -> int:
     known |= {x["dk"][2 * 1536:2 * 3104] for x in acvp["decapsulation"]}
     known |= {x["ek"] for x in acvp["encapsulation_key_check"]}
     body = {**json.loads((root / "vectors/section-2.json").read_text())["vectors"],
-            **json.loads((root / "vectors/section-4.json").read_text())["vectors"]}
+            **json.loads((root / "vectors/section-4.json").read_text())["vectors"],
+            **json.loads((root / "vectors/section-6.json").read_text())["vectors"]}
     # V5-15 must reach the tag check rather than skip on a malformed wire shape.
     v15 = body["V5-15"]
     ann15 = v15["given"]["opening"]

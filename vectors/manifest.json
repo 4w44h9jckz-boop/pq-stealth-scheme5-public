@@ -45,6 +45,11 @@
       "sha256": "d9bd264fd5e328a200d4ebd439a0548352683485b4166f94d424ce57960cc13e",
       "rows_in_plan": 7,
       "rows_present": 7
+    },
+    "section-6.json": {
+      "sha256": "2adbc1d3c71049d81fd154201a076eedfb3b86c78a0e86394f2f4b349aa52c07",
+      "rows_in_plan": 5,
+      "rows_present": 5
     }
   }
 }

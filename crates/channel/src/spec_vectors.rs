@@ -4,6 +4,7 @@
 //! this crate. The module sits under `src/` so it can reach the crate-private seams the
 //! expanded-key rows need (they start from a given `ss_pq`).
 
+use super::blob::{self, UnresolvedOpenings};
 use super::notes::*;
 use super::pairwise::*;
 use super::sap::*;
@@ -23,6 +24,7 @@ const SECTION_2: &str = include_str!("../../../vectors/section-2.json");
 const SECTION_3: &str = include_str!("../../../vectors/section-3.json");
 const SECTION_4: &str = include_str!("../../../vectors/section-4.json");
 const SECTION_5: &str = include_str!("../../../vectors/section-5.json");
+const SECTION_6: &str = include_str!("../../../vectors/section-6.json");
 const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-1024-acvp.json");
 const RFC_8452: &str = include_str!("../../../vectors/tier1/aes-256-gcm-siv-rfc8452.json");
 
@@ -42,6 +44,8 @@ const SECTION_4_CASES: &[&str] = &[
 const SECTION_5_CASES: &[&str] = &[
     "VN-01", "VN-02", "VN-03", "VN-04", "VN-05", "VN-06", "VN-07",
 ];
+// ERC-BBBB's blob delivery.
+const SECTION_6_CASES: &[&str] = &["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"];
 
 fn parse(raw: &str) -> Value {
     serde_json::from_slice(raw.as_bytes()).expect("committed fixture is JSON")
@@ -70,6 +74,11 @@ fn section_4() -> &'static Value {
 fn section_5() -> &'static Value {
     static DOC: OnceLock<Value> = OnceLock::new();
     DOC.get_or_init(|| parse(SECTION_5))
+}
+
+fn section_6() -> &'static Value {
+    static DOC: OnceLock<Value> = OnceLock::new();
+    DOC.get_or_init(|| parse(SECTION_6))
 }
 
 fn acvp() -> &'static Value {
@@ -299,6 +308,10 @@ fn vector_ids_match_inventory() {
     assert_eq!(
         vector_ids(section_5()),
         SECTION_5_CASES.iter().copied().collect()
+    );
+    assert_eq!(
+        vector_ids(section_6()),
+        SECTION_6_CASES.iter().copied().collect()
     );
 }
 
@@ -1213,5 +1226,324 @@ fn the_aead_is_rfc_8452s() {
             assert_eq!(seal(&key, &pt).unwrap(), result);
             assert_eq!(open(&key, &result).as_deref(), Some(&pt));
         }
+    }
+}
+
+// --- ERC-BBBB: blob delivery ---------------------------------------------------
+
+/// VB-01's blob: zero except the field elements it lists.
+fn vb_blob() -> Vec<u8> {
+    let expect = obj(row(section_6(), "VB-01"), "expect");
+    let from = u64_field(expect, "field_elements_from") as usize;
+    let mut data = vec![0u8; blob::BYTES_PER_BLOB];
+    for (j, fe) in str_array(expect, "field_elements").into_iter().enumerate() {
+        let at = (from + j) * blob::BYTES_PER_FIELD_ELEMENT;
+        data[at..at + 32].copy_from_slice(&hex::decode(fe).unwrap());
+    }
+    data
+}
+
+/// An ERC-5564 event as a row gives it: (schemeId, stealthAddress, ephemeralPubKey, metadata).
+fn event(v: &Value) -> (u64, [u8; 20], Vec<u8>, Vec<u8>) {
+    (
+        u64_field(v, "schemeId"),
+        address(v, "stealthAddress"),
+        hx(v, "ephemeralPubKey"),
+        hx(v, "metadata"),
+    )
+}
+
+fn blob_announcement(v: &Value) -> blob::Announcement {
+    let (id, addr, epk, md) = event(v);
+    blob::Announcement::from_event(id, &addr, &epk, &md).expect("a blob form")
+}
+
+/// V5-14's recipient, for the rows that reuse its opening.
+fn v5_14_recipient(op: &Opening) -> ExpandedRecipient {
+    let v14 = row(section_4(), "V5-14");
+    let given = obj(v14, "given");
+    let nist = acvp_case("decapsulation", u64_field(given, "acvp_decapsulation_tcId"));
+    ExpandedRecipient::of(given, obj(v14, "expect"), op, nist)
+}
+
+/// V5-14's opening, the calldata form every VB row starts from.
+fn v5_14_opening() -> Opening {
+    let given = obj(row(section_4(), "V5-14"), "given");
+    opening(
+        obj(given, "opening"),
+        &address(given, "stealthAddress_honest"),
+    )
+}
+
+#[test]
+fn vb_01_the_layout() {
+    let v = row(section_6(), "VB-01");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    let ct = hx(given, "ct");
+    assert_eq!(ct, v5_14_opening().ct(), "V5-14's ct");
+    let index = u64_field(given, "index") as u16;
+    let mut data = vec![0u8; blob::BYTES_PER_BLOB];
+    blob::place(&mut data, index, &ct).unwrap();
+    assert_eq!(data, vb_blob(), "the blob, zero elsewhere");
+    assert_eq!(blob::ct_at(&data, index).unwrap(), ct);
+    let fes = str_array(expect, "field_elements");
+    assert_eq!(fes.len(), blob::FIELD_ELEMENTS_PER_CT);
+    let last = hex::decode(fes[fes.len() - 1]).unwrap();
+    let padding = u64_field(expect, "padding_bytes") as usize;
+    assert!(last[32 - padding..].iter().all(|&b| b == 0));
+
+    // Big-endian below the modulus: byte 0 zero is enough, and the wrong layouts are not.
+    let r = hex::decode(s(expect, "bls_modulus")).unwrap();
+    assert!(bool_field(expect, "every_field_element_below_the_modulus"));
+    assert!(fes.iter().all(|fe| hex::decode(fe).unwrap() < r));
+    let wrong = obj(v, "wrong");
+    for (layout, chunk) in [
+        ("thirty_two_bytes_per_field_element", 32usize),
+        ("zero_byte_last", 31),
+    ] {
+        let w = obj(wrong, layout);
+        let j = u64_field(w, "field_element") as usize;
+        let value = hx(w, "value");
+        let mut want = ct[chunk * j..chunk * (j + 1)].to_vec();
+        want.resize(32, 0);
+        assert_eq!(value, want, "{layout}");
+        assert!(value >= r, "{layout} is out of range");
+    }
+}
+
+#[test]
+fn vb_02_the_blob_form() {
+    let v = row(section_6(), "VB-02");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    let (id, addr, epk_ct, md) = event(obj(given, "calldata_form"));
+    let op = Opening::from_event(id, &addr, &epk_ct, &md).unwrap();
+    assert_eq!(op, v5_14_opening());
+    let vh: blob::VersionedHash = hx(given, "versioned_hash").try_into().unwrap();
+    let index = u64_field(given, "index") as u16;
+    let a = blob::Announcement::of(&op, vh, index).unwrap();
+    let want = obj(expect, "blob_form");
+    let (addr, epk, md) = a.to_bytes();
+    assert_eq!(u64_field(want, "schemeId"), scheme3::SCHEME_ID);
+    assert_eq!(addr, address(want, "stealthAddress"));
+    assert_eq!(epk, hx(want, "ephemeralPubKey"));
+    assert_eq!(
+        epk.len() as u64,
+        u64_field(expect, "ephemeral_pub_key_bytes")
+    );
+    assert_eq!(md, hx(want, "metadata"));
+    assert_eq!(blob_announcement(want), a);
+
+    // The same payment and channel as V5-14's, through the blob.
+    let r = v5_14_recipient(&op);
+    let m = r.matches(&a.opening_in(&vb_blob()).unwrap()).unwrap();
+    assert_eq!(encode(&*m.shared_secret), s(expect, "ss_3"));
+    assert_eq!(encode(&*m.channel_key), s(expect, "k_pairwise"));
+    let v14 = obj(row(section_4(), "V5-14"), "expect");
+    assert_eq!(s(expect, "ss_3"), s(v14, "ss_3"));
+    assert_eq!(s(expect, "k_pairwise"), s(v14, "k_pairwise"));
+
+    let wrong = obj(v, "wrong");
+    let le = obj(wrong, "index_little_endian");
+    let swapped =
+        blob::Announcement::from_event(3, &addr, &hx(le, "ephemeralPubKey"), &md).unwrap();
+    assert_eq!(
+        u64::from(swapped.index),
+        u64_field(le, "reads_field_element")
+    );
+    assert!(
+        swapped
+            .opening_in(&vb_blob())
+            .unwrap()
+            .ct()
+            .iter()
+            .all(|&b| b == 0)
+    );
+    let other = obj(wrong, "blob_domain_separator");
+    let ss = scheme3::hybrid_combine(
+        s(other, "domain_separator").as_bytes(),
+        &r.ss_ec,
+        &r.ss_pq,
+        &op.epk,
+        op.ct(),
+        &r.viewing,
+        &r.ek,
+    )
+    .unwrap();
+    assert_eq!(encode(&*ss), s(other, "ss_3"));
+    let elsewhere = stealth_address_of(&r.spending, &ss).unwrap();
+    assert_eq!(encode(&elsewhere), s(other, "stealthAddress"));
+    assert_ne!(elsewhere, op.stealth_address);
+}
+
+#[test]
+fn vb_03_which_form_an_announcement_is() {
+    let v = row(section_6(), "VB-03");
+    let given = obj(v, "given");
+    let announcements = obj(given, "announcements").as_array().unwrap();
+    let forms = obj(obj(v, "expect"), "forms").as_array().unwrap();
+    assert_eq!(announcements.len(), forms.len());
+    for (a, want) in announcements.iter().zip(forms) {
+        let name = s(a, "name");
+        assert_eq!(name, s(want, "name"));
+        let (id, addr, epk, md) = event(a);
+        let as_blob = blob::Announcement::from_event(id, &addr, &epk, &md);
+        let as_calldata = Opening::from_event(id, &addr, &epk, &md);
+        assert!(Memo::from_event(id, &addr, &epk, &md).is_none(), "{name}");
+        let got = match (&as_blob, &as_calldata) {
+            (Some(_), None) => "blob form",
+            (None, Some(_)) => "calldata form",
+            (None, None) => "skip",
+            (Some(_), Some(_)) => panic!("{name}: both forms"),
+        };
+        assert_eq!(got, s(want, "form"), "{name}");
+        if let Some(b) = as_blob {
+            assert_eq!(u64::from(b.index), u64_field(want, "index"), "{name}");
+        }
+    }
+}
+
+#[test]
+fn vb_04_the_scanner_with_and_without_the_blob() {
+    let v = row(section_6(), "VB-04");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    let a = blob_announcement(obj(given, "blob_form"));
+    let data = vb_blob();
+    let op = a.opening_in(&data).unwrap();
+    assert_eq!(op, v5_14_opening(), "ct_read_is V5-14's ct");
+    let r = v5_14_recipient(&op);
+
+    let by_lookup = obj(expect, "by_lookup");
+    let mut book = ScannerChannels::default();
+    let m = r.admit(&mut book, &op).expect("read");
+    assert_eq!(
+        format!("match at counter {}, channel opened", m.counter),
+        s(by_lookup, "read")
+    );
+    assert_eq!(encode(&*m.shared_secret), s(expect, "ss_3"));
+    assert_eq!(
+        encode(&view_tag_of(&m.shared_secret)),
+        s(expect, "view_tag")
+    );
+    assert_eq!(encode(&m.stealth_address), s(expect, "address"));
+    assert_eq!(encode(&*m.channel_key), s(expect, "k_pairwise"));
+    let first = obj(expect, "first_memo");
+    assert_eq!(
+        book.match_memo(&memo(first)).unwrap().counter as u64,
+        u64_field(first, "counter")
+    );
+
+    // Without the blob: a skip that holds nothing, or a hold that reports nothing.
+    assert_eq!(s(by_lookup, "not_in_block"), "skip");
+    assert_eq!(
+        s(by_lookup, "unavailable"),
+        "held unresolved, nothing reported"
+    );
+    let mut held = UnresolvedOpenings::default();
+    assert!(held.hold(1, a.clone()));
+    assert_eq!(held.len(), 1);
+
+    let off = obj(obj(v, "wrong"), "index_off_by_one");
+    let read = blob::ct_at(&data, u64_field(off, "index") as u16).unwrap();
+    assert_eq!(s(off, "ct_read"), "ct[31..1568] followed by 31 zero bytes");
+    assert_eq!(read, [&op.ct()[31..], &[0u8; 31]].concat());
+}
+
+#[test]
+fn vb_05_held_announcements_and_their_recovery() {
+    let v = row(section_6(), "VB-05");
+    let given = obj(v, "given");
+    let expect = obj(v, "expect");
+    let r = v5_14_recipient(&v5_14_opening());
+    let held_forms = obj(given, "held");
+    let delivered = obj(given, "delivered");
+    let (id, addr, epk_ct, md) = event(obj(given, "calldata_form"));
+    let calldata = Opening::from_event(id, &addr, &epk_ct, &md).unwrap();
+    let mg = obj(given, "memo_at_counter_1");
+    let m1 = memo(mg);
+    let data = vb_blob();
+    let k = s(expect, "k_pairwise");
+
+    let sequences = obj(given, "sequences").as_array().unwrap();
+    let outcomes = obj(expect, "outcomes").as_array().unwrap();
+    assert_eq!(sequences.len(), outcomes.len());
+    for (seq, want) in sequences.iter().zip(outcomes) {
+        let name = s(seq, "name");
+        assert_eq!(name, s(want, "name"));
+        let mut book = ScannerChannels::default();
+        let mut held = UnresolvedOpenings::default();
+        let mut got = Vec::new();
+        for step in obj(seq, "steps").as_array().unwrap() {
+            got.push(match s(step, "item") {
+                "blob form, blob unavailable" => {
+                    let a = blob_announcement(obj(held_forms, s(step, "announcement")));
+                    let block = u64_field(step, "block");
+                    if held.hold(block, a.clone()) {
+                        "held unresolved, nothing reported".to_owned()
+                    } else {
+                        let first = held.iter().find(|h| h.announcement == a).unwrap().block;
+                        format!("held already, from block {first}")
+                    }
+                }
+                "memo at counter 1" => match book.match_memo(&m1) {
+                    Some(m) => format!("match at counter {}", m.counter),
+                    None if book.is_empty() => "skip: no open channel".to_owned(),
+                    None => "skip".to_owned(),
+                },
+                "delivered" => {
+                    let bytes = hx(delivered, s(step, "data"));
+                    match held.deliver(&bytes, |op| r.matches(op)) {
+                        None => "skip: authenticates against nothing held".to_owned(),
+                        Some((h, m)) => {
+                            assert_eq!(encode(&*m.channel_key), k);
+                            if book.open(&m.channel_key, r.spending) {
+                                format!(
+                                    "match at counter {}, channel opened, rescan from block {}",
+                                    m.counter, h.block
+                                )
+                            } else {
+                                "skip: the channel is already open, and the held announcement \
+                                 is resolved"
+                                    .to_owned()
+                            }
+                        }
+                    }
+                }
+                "calldata form" => {
+                    let mut text = match r.admit(&mut book, &calldata) {
+                        Some(m) => format!("match at counter {}, channel opened", m.counter),
+                        None => "skip: the channel is already open".to_owned(),
+                    };
+                    let (_, epk_ct, _) = calldata.to_bytes();
+                    if held.deliver(&epk_ct, |op| r.matches(op)).is_some() {
+                        text += ", and the held announcement is resolved";
+                    }
+                    text
+                }
+                "verified blob" => {
+                    let vh = held.iter().next().unwrap().announcement.versioned_hash;
+                    let before = held.len();
+                    let found = held.decide(&vh, &data, |op| r.matches(op));
+                    assert_eq!(found.len(), before - held.len(), "{name}: all matched");
+                    found
+                        .into_iter()
+                        .map(|(h, m)| {
+                            assert!(book.open(&m.channel_key, r.spending));
+                            format!(
+                                "match at counter {}, channel opened, rescan from block {}",
+                                m.counter, h.block
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                }
+                other => panic!("unknown step {other}"),
+            });
+        }
+        assert_eq!(got, str_array(want, "outcomes"), "{name}");
+        assert_eq!(held.len() as u64, u64_field(want, "held_after"), "{name}");
+        assert!(book.len() <= 1, "{name}: one channel at most");
     }
 }

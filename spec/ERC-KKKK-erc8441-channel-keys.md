@@ -55,6 +55,9 @@ The sender is the channel's initiator and the recipient its responder (ERC-PPPP 
 Nothing is added to the announcement,
 and nothing on chain marks a `schemeId` 3 payment as an opening.
 
+[ERC-BBBB](./eip-BBBB.md) specifies a second form of the same announcement, which carries `ct` in an EIP-4844 blob.
+It is the same payment, under the same keys and the same combiner, and opens the same channel.
+
 This document restates the parts of ERC-8441 the profile depends on.
 ERC-8441 is normative for them; the restatement fixes the version this profile was written against,
 ERC-8441 at ML-KEM-1024.
@@ -181,11 +184,15 @@ and compare them with the registered values.
 Otherwise a corrupted tracking key fails silently, and opens no channel.
 The view tag and the address are those of `ss_3`, not of `k_pairwise`,
 so the match is exactly ERC-8441's, and adds one hash per matched payment.
+For an announcement in ERC-BBBB's blob form, `ct` comes from the blob the announcement names (ERC-BBBB Section 6),
+and the match is as above.
 
 ### 7. Wire format
 
 An opening is an ERC-8441 announcement, unchanged:
 `announce(3, address(ss_3), epk || ct, view_tag(ss_3))`, with a 1601-byte `ephemeralPubKey`.
+In ERC-BBBB's blob form it is `announce(3, address(ss_3), epk || versioned_hash || u16be(index), view_tag(ss_3))`,
+with a 67-byte `ephemeralPubKey` and `ct` in a blob (ERC-BBBB Section 4).
 The `schemeId` 3 payment occupies counter 0 of the channel,
 so a usage profile's streams start at counter 1 (ERC-PPPP Section 4).
 
@@ -201,8 +208,11 @@ Disclosing one payment's `ss_3`, for example to show an auditor that payment, do
 4. **Freshness.** A fresh `esk` and fresh encapsulation randomness give a fresh `(epk, ct, ss_pq)`, and with it a fresh key.
 The same `epk || ct` gives the same key.
 5. **Recoverability.** The scanner needs only its tracking key, its meta-address and the announcement.
-6. **Availability.** `epk || ct` is in the announcement's calldata and in the `Announcement` event,
+6. **Availability.** In the calldata form, `epk || ct` is in the announcement's calldata and in the `Announcement` event,
 which stay retrievable for as long as the chain's history is.
+In ERC-BBBB's blob form, `ct` is in a blob, which consensus clients serve for about 18 days.
+ERC-BBBB Section 7 specifies how a responder obtains it after that and how it authenticates what it obtains,
+and ERC-BBBB Section 10 states the rest of ERC-PPPP Section 9.
 7. **Strength.** `k_pairwise` stays secret as long as either ML-KEM-1024 or secp256k1 ECDH does (Security Considerations).
 8. **Authentication.** The opening authenticates the responder to the initiator, and nothing about the initiator to the responder.
    The initiator encapsulated to the responder's registered keys,
@@ -251,26 +261,29 @@ but they act on different things.
 A channel removes the ciphertext from every payment after the first to the same recipient.
 A blob makes the ciphertext of each opening cheaper to carry,
 and is the larger saving for payments to recipients who are paid once.
-The two compose: a profile could carry its opening's ciphertext in a blob and keep the usage profiles unchanged.
-This profile does not,
+The two compose, and [ERC-BBBB](./eip-BBBB.md) specifies the blob form of this profile's opening:
+the same payment and the same channel, with `ct` in a blob and the usage profiles unchanged.
+It is a second form rather than this profile's only one,
 because a blob is pruned by consensus clients after about 18 days (4096 epochs),
 and a channel concentrates what is lost when an opening is:
 the opening's own payment and every message on its channel stay unusable until the opening's data is recovered.
-ERC-PPPP Section 3, item 6 is the requirement any such profile has to meet.
+So the blob form needs the recipient's opt-in, and specifies recovery (ERC-BBBB Sections 7 and 8),
+which is what ERC-PPPP Section 3, item 6 requires.
 Calldata and event logs are not permanent either:
 under [EIP-4444](./eip-4444.md), execution clients may stop serving old history,
 and clients have begun to let operators drop the history from before the Merge.
 The difference is the length of the window and who keeps the data after it, not permanence.
 
 **A recipient offline past the window.**
-Suppose a profile carries the opening's `ct` in a blob,
+Suppose an opening's `ct` is in a blob, in ERC-BBBB's blob form,
 and the recipient was offline for longer than the blob's retention.
 Under `schemeId` 3 the view tag is a function of `ss_3`, which needs `ct`,
 so without the blob the recipient cannot tell which announcements in the gap are its own;
 the announcement log alone tells it nothing.
 It learns of a payment only off chain, or by fetching every blob-carried opening in the gap from an archive,
 which reveals nothing about which ones it wanted.
-To recover a specific opening it needs the data again (ERC-PPPP Section 7):
+To recover a specific opening it needs the data again (ERC-PPPP Section 7).
+ERC-BBBB Section 7 makes these paths normative for the blob form:
 
 - The sender sends `epk || ct` off chain.
 This is the cheapest path, and needs only a channel between the two parties, such as the one the payment was arranged over.
