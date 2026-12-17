@@ -152,15 +152,15 @@ contact, blob delivery as an opt-in, and a channel from a key that already exist
 | reply payments, encrypted notes, descriptors | none | specified | dropped: a channel runs one way, and a reply is a second channel |
 | vectors | 31 Section 2 rows | 44 rows in seven files | 30 rows in five files |
 
-## Differences from the reference channel draft
+## Differences from an earlier channel draft
 
-The pairwise channel was first drafted, as schemeIds 4 and 5, in the PQ_SA_Reference
-repository (`ERC-WWWW-channel.md`). Here schemeId 5 does not depend on how the key was
+The pairwise channel was first drafted as schemeIds 4 and 5 in a separate draft, which was
+not published. Here schemeId 5 does not depend on how the key was
 established, so a channel opened by another first-contact scheme uses the same memos and needs
 no schemeId of its own; ERC-KKKK specifies only the opening by an ERC-8441 payment. This
 repository follows ERC-8441's conventions instead of that draft's:
 
-| | reference draft | here |
+| | earlier draft | here |
 |---|---|---|
 | view tag | 8 bytes, the only check on a memo | 1 byte at `metadata[0]`, as in ERC-5564; the announced `stealthAddress` decides every match |
 | first contact | a separate announcement: `epk` in `ephemeralPubKey`, `view_tag ‖ ct` in `metadata`, 1 129 B | none in schemeId 5: the key comes from any source; under ERC-KKKK's channel option the opening is ERC-8441's announcement, 1 602 B at ML-KEM-1024, so ERC-5564's token metadata keeps its place |
