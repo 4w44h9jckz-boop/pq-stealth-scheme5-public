@@ -25,7 +25,7 @@ const SECTION_4: &str = include_str!("../../../vectors/section-4.json");
 const SECTION_5: &str = include_str!("../../../vectors/section-5.json");
 const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-1024-acvp.json");
 
-// ERC-WWWW §1. V1-06 is withdrawn: §1 does not retry with a counter.
+// ERC-WWWW §1. The identifiers are ERC-8441's, which has no V1-06.
 const SECTION_1_CASES: &[&str] = &["V1-01", "V1-02", "V1-03", "V1-04", "V1-05", "V1-07"];
 // ERC-WWWW's memos.
 const SECTION_2_CASES: &[&str] = &["V5-02", "V5-03", "V5-04", "V5-05", "V5-06", "V5-08"];

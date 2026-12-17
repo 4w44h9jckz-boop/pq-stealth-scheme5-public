@@ -20,7 +20,7 @@ each by setting one bit of a one-byte entry it registers with [ERC-6538](./eip-6
   both parties derive a channel key from the same hybrid secp256k1 and ML-KEM-1024 exchange as the payment's secret,
   under a different domain separator.
   The sender can then pay the recipient again with [ERC-WWWW](./eip-WWWW.md)'s `schemeId` 5 memos, of one byte each.
-  The announcement is unchanged, and nothing on chain marks a payment as an opening.
+  The announcement is unchanged, and nothing on-chain marks a payment as an opening.
 - **The blob option.** A `schemeId` 3 announcement can carry its 1568-byte ciphertext in an [EIP-4844](./eip-4844.md) blob,
   and announce 67 bytes in its place.
   The payment, its address, its view tag and its channel are unchanged.
@@ -75,9 +75,8 @@ The notation is ERC-WWWW's Section 1, and:
 - The **calldata form** is ERC-8441's announcement, `announce(3, address(ss_3), epk || ct, view_tag(ss_3))`,
   with a 1601-byte `ephemeralPubKey`.
 
-This document restates the parts of ERC-8441 it depends on.
-ERC-8441 is normative for them; the restatement fixes the version this ERC was written against,
-ERC-8441 at ML-KEM-1024.
+This document restates the parts of ERC-8441 it depends on, at parameter set ML-KEM-1024.
+ERC-8441 is normative for them.
 
 ### 2. The options entry
 
@@ -177,7 +176,7 @@ It departs from the exact shape in three ways:
 the inputs are concatenated rather than given as a list,
 which SP 800-227 §4.6.2 allows when the encoding is unambiguous;
 and it is a bare hash, not SP 800-56C's one-step key derivation function (KDF), which prefixes a 32-bit counter.
-With the hash modeled as a random oracle,
+With the hash modelled as a random oracle,
 hashing both shared secrets together with both ciphertexts yields a KEM that is indistinguishable under adaptive chosen-ciphertext attack (IND-CCA)
 if either component KEM is IND-CCA,
 and the two domain separators make `ss_3` and `k_pairwise` independent outputs of it.
@@ -384,7 +383,7 @@ only the calldata form of the same payment (item 2), or scanning the announcemen
 
 ### 12. Errors and skips
 
-| condition | behavior |
+| condition | behaviour |
 |---|---|
 | `schemeId` 5 entry empty, or not one byte | no option taken: calldata form, and no memo (Section 2) |
 | `schemeId` 5 entry with bits other than 0 and 1 set | those bits ignored (Section 2) |
@@ -428,7 +427,7 @@ so a later option does not turn the existing ones off for senders that do not kn
 An entry of any other length takes no option, rather than being read in part,
 so two senders cannot reach different decisions from one entry.
 
-### Why every `schemeId` 3 payment opens a channel, with no signal on chain
+### Why every `schemeId` 3 payment opens a channel, with no signal on-chain
 
 An opening that had to be marked, by a flag or a separate `schemeId`,
 would show observers which payments start a channel,
@@ -437,7 +436,7 @@ Deriving the channel key from every `schemeId` 3 payment costs a scanner one has
 costs a sender one hash per payment,
 and leaves the announcement byte for byte ERC-8441's.
 A sender that implements only ERC-8441 interoperates unchanged: its payments open channels it never uses.
-The cost is that a scanner opens a channel per matched payment,
+On the other hand, a scanner opens a channel per matched payment,
 including payments from senders that never send on the channel (Security Considerations).
 
 ### Why a hybrid, and why ERC-8441's primitives
@@ -504,19 +503,19 @@ This section is not normative.
 Consensus clients prune a blob after about 18 days (4096 epochs).
 If an opening's ciphertext is lost,
 the opening's own payment and every memo on its channel stay unusable until the ciphertext is recovered.
-This is why the blob form needs its own opt-in and specifies recovery.
+Hence the blob form needs its own opt-in, and this ERC specifies recovery.
 Calldata and event logs are not permanent either:
 under [EIP-4444](./eip-4444.md), execution clients may stop serving old history,
 and clients have begun to let operators drop the history from before the Merge.
 Blobs and calldata differ in how long the data is served and in who keeps it afterwards.
 
 A recipient offline past the window cannot tell which blob-form announcements in the gap are its own.
-It learns of a payment off chain, or by fetching every blob-form ciphertext in the gap from an archive,
+It learns of a payment off-chain, or by fetching every blob-form ciphertext in the gap from an archive,
 which shows the archive nothing about which ones it wanted.
-The cheapest recovery is the sender sending `epk || ct` off chain, over whatever the payment was arranged by.
+The cheapest recovery is the sender sending `epk || ct` off-chain, over whatever the payment was arranged by.
 Announcing the calldata form again also works, but links the two announcements,
 which carry the same `epk` and `stealthAddress`, and shows observers a second delivery.
-This is why a sender keeps the payment's `epk || ct` (Sections 5 and 9).
+Hence a sender keeps the payment's `epk || ct` (Sections 5 and 9).
 Keeping the 64 bytes of randomness `esk || m` instead would be smaller,
 but rebuilding `ct` from `m` needs `ML-KEM.Encaps_internal`,
 which FIPS 203 says should not be made available to applications other than for testing.
@@ -699,8 +698,8 @@ For a payment in the blob form they do so only while the blob is retrievable:
 after that, `ss_3`, and with it the stealth key and the channel, need `ct` from someone who kept it.
 A recipient that restores from its seed alone, after the window, finds its blob-form payments unresolved (Section 11),
 and spends them only once the sender, an archive or its own backup supplies the ciphertext.
-This is why Section 10 asks a recipient to keep each matched payment's `ct` or `ss_3`,
-and why the BLOB option is the recipient's decision.
+Hence Section 10 asks a recipient to keep each matched payment's `ct` or `ss_3`,
+and the BLOB option is the recipient's decision.
 
 ### A recipient offline past the window
 
@@ -709,7 +708,7 @@ because the view tag needs `ct`.
 It holds every one of them,
 and learns of its payments only when the ciphertexts are delivered,
 or by fetching every blob in the gap from an archive, which shows the archive nothing about which it wanted.
-A sender learns that a recipient missed a payment only off chain.
+A sender learns that a recipient missed a payment only off-chain.
 
 ### Announcements naming no blob, and held-announcement cost
 

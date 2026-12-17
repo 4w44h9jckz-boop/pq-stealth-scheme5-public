@@ -141,9 +141,8 @@ DECLARED_SHAPE_COLLISIONS: list[tuple[str, str]] = []
 
 # The delegation guard of ERC-KKKK §3 (ERC-8441's) compares `spending_seed` with each 32-byte
 # COMPONENT of the tracking key -- `viewing_ec_seed`, `d`, `z` -- so the count is (len / 32).
-# It used to scan every 32-byte window, (len - 32 + 1) = 65 of them; the windows that straddle
-# a component boundary can only match under a derivation that is already broken, so they were
-# dropped in favour of the independence requirement that actually covers that case.
+# It does not scan every 32-byte window: a window that straddles a component boundary can only
+# match under a derivation that is already broken, which the independence requirement covers.
 DELEGATION = {
     "the channel option (viewing_ec(32) || d(32) || z(32) = 96 B)": (96 // SCALAR, 3),
 }

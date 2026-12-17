@@ -55,11 +55,11 @@ generator runs no KEM, so the rows use three keys:
 | V1-03 | the range check MUST reject `base = 0` | `base = 0x00…00` | failure | `offset = 0`: no range check, and the stealth address is then the address of `spending_pk` itself |
 | V1-04 | the range check MUST reject `base = n` | `base = n_secp256k1` | failure | reduced mod n to 0, which some libraries do silently |
 | V1-05 | `base = n − 1` is valid | `base = n − 1` | `offset = n − 1` | rejected: an off-by-one in the bound loses a legitimate payment |
-| V1-06 | WITHDRAWN: Section 1 does not retry with a counter, as in ERC-8441 | — | — | — |
 | V1-07 | `view_tag = SHA256(DS_viewtag ‖ ss)[0]` | a fixed `ss` | one byte | an eight-byte tag, `[0..8]`, which matches nothing a conforming sender emits; taking `[31]` instead of `[0]`; or the leading byte of `H(ss)` instead of a separate digest |
 
-Section1 is ERC-8441's, row for row: every value in `section-1.json` is the same, and only
-V1-07's note differs, because it cites this document's sections.
+Section1 is ERC-8441's, row for row: every value and identifier in `section-1.json` is the
+same, so there is no V1-06, and only V1-07's note differs, because it cites this document's
+sections.
 
 ## 3. Section2: schemeId 5 memos (ERC-WWWW)
 

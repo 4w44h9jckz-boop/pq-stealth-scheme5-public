@@ -34,11 +34,6 @@ That figure is derived from the row beside it by `harness/eip7623.py`, not measu
 
 The committed `measured.json` files were written by `python3 harness/bench.py all --update`
 on Anvil from Foundry 1.5.1-stable, at the Prague hardfork, and `--check` passes against them.
-Before the move to ML-KEM-1024, the same Anvil also reproduced every receipt this tree had
-committed for ML-KEM-768, which had been executed with revm 19.7.0 because Foundry could not be
-installed where they were produced. The receipts were re-measured for the generic
-channel, whose fixture changed (the opening is now announced under schemeId 3), and once
-more when schemeId 5's entry became the options byte, whose fixture bytes are unchanged.
 
 `python3 harness/bench.py all --check` re-runs every transaction on Anvil and fails if any
 receipt differs.

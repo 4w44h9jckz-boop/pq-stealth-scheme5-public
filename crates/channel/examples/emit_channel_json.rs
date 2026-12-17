@@ -73,7 +73,7 @@ fn main() {
     println!(
         "{}",
         json!({
-            "name": "scheme5-demo-v4",
+            "name": "scheme5-demo",
             "scheme_id": SCHEME_ID,
             "base_scheme_id": scheme3::SCHEME_ID,
             "meta_address": prefixed_hex(&meta.to_bytes()),

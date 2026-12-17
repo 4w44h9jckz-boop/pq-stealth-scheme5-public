@@ -108,7 +108,7 @@ def generate() -> Fixture:
               "opening", "memo"}
     if not isinstance(body, dict) or set(body) != fields:
         raise RuntimeError("fixture output does not match the fixture schema")
-    if (body["name"] != "scheme5-demo-v4" or body["scheme_id"] != 5
+    if (body["name"] != "scheme5-demo" or body["scheme_id"] != 5
             or body["base_scheme_id"] != 3):
         raise RuntimeError("fixture output has an unknown identity")
 

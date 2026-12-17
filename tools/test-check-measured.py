@@ -83,7 +83,7 @@ def synthetic() -> dict:
             "contract_address": "0x55649E01B5Df198D18D95b5cc5051630cfD45564",
             "contract_code_sha256": "97b1a2b6e83d4d2d1184c28bfafe24df2463fcaec94e655b2b56ba5fc52a1b17",
         },
-        "fixture": {"name": "scheme5-demo-v4", "sha256": "0" * 64},
+        "fixture": {"name": "scheme5-demo", "sha256": "0" * 64},
         "results": cases,
         "diagnostics": diagnostics,
     }
@@ -103,7 +103,7 @@ def supporting_artifacts(
             "contract_address": "0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538",
             "contract_code_sha256": "aacd1016938b107361de63f20c358350de9f78fa6033b7727853f0229c94b82f",
         },
-        "fixture": {"name": "scheme5-demo-v4", "sha256": fixture_sha256},
+        "fixture": {"name": "scheme5-demo", "sha256": fixture_sha256},
         "results": [
             {
                 "name": "classical_upper_bound",
@@ -149,7 +149,7 @@ def supporting_artifacts(
             "announcer_code_sha256": "97b1a2b6e83d4d2d1184c28bfafe24df2463fcaec94e655b2b56ba5fc52a1b17",
         },
         "fixture": {
-            "name": "scheme5-demo-v4",
+            "name": "scheme5-demo",
             "sha256": fixture_sha256,
         },
         "results": [
@@ -495,6 +495,13 @@ def main() -> int:
         real, f"schemeId 1 costs {gas1:,} gas where schemeId 5 costs {gas3:,} gas.\n"
               .replace(",", " "))
     case("and the same sentence rightly assigned passes", rc, 0)
+    # Comma grouping, as in "88,170", is a figure too: a swap written that way is caught.
+    rc, out = run_with_doc(
+        real, f"schemeId 1 costs {gas3:,} gas.\n\nschemeId 5 costs {gas1:,} gas.\n")
+    case("a comma-grouped swap is caught", rc, 1)
+    rc, out = run_with_doc(
+        real, f"schemeId 1 costs {gas1:,} gas.\n\nschemeId 5 costs {gas3:,} gas.\n")
+    case("and comma-grouped figures rightly assigned pass", rc, 0)
 
     print("\na table's gas column is a gas claim, and its row names its scheme")
     # The reviewer's counterexample verbatim in shape: a README-style ladder table, no
@@ -566,7 +573,7 @@ def main() -> int:
         case("the committed announcement snapshot lints in isolation", rc, 0)
         case("and every row of the cost table is among them", "nothing measured it" in out, False)
 
-    # The claim the name used to make: glob README, spec, and the other harness
+    # What the name claims: glob README, spec, and the other harness
     # receipts. That is `check_measured.py` on the real repository root.
     repo = TOOL.parent.parent
     r = subprocess.run(

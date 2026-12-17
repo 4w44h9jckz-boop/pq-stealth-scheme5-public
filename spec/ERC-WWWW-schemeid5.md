@@ -66,7 +66,7 @@ for example to a cheaper or stronger key exchange, or to a new way of carrying a
 This ERC therefore specifies only what a payment on a channel is and how both parties keep the channel,
 and leaves the key exchange to other specifications.
 
-A channel also has drawbacks: both parties have to keep state, a channel has no forward secrecy,
+On the other hand, both parties have to keep state, a channel has no forward secrecy,
 and an observer can tell memos from other announcements.
 A sender that cannot keep state pays under a per-payment scheme instead.
 
@@ -198,7 +198,7 @@ The sender MAY append ERC-5564's token metadata after the view tag.
 
 1. A sender MUST use each counter at most once, in increasing order.
    A repeated counter repeats the stealth address,
-   which links the two payments on chain and puts both on one key.
+   which links the two payments on-chain and puts both on one key.
 2. A sender MUST persist the next unused counter before it sends the memo that uses it,
    so that a crash cannot lead it to reuse a counter.
    A counter persisted but never sent leaves a gap, which the scanner's window absorbs (Section 5).
@@ -331,7 +331,7 @@ ERC-KKKK uses its [ERC-6538](./eip-6538.md) slot for the options a recipient tak
 
 ### 9. Errors and skips
 
-| condition | behavior |
+| condition | behaviour |
 |---|---|
 | `schemeId` other than 5 | not processed as a memo |
 | `metadata` empty | skip |
@@ -423,7 +423,7 @@ The view tag can then stay the single byte of ERC-5564,
 and ERC-5564's token metadata stays where it is.
 A wider tag would let a scanner decide on the tag alone,
 but would move the token metadata and add nothing the address comparison does not give.
-The cost is one address derivation for each counter in a window whose tag matches, about 1 in 256.
+A scanner thus derives an address only for the counters in a window whose tag matches, about 1 in 256.
 
 ### On-chain state
 
@@ -470,7 +470,7 @@ Under ERC-KKKK it is an ordinary ERC-8441 payment, once per channel.
 This ERC needs no consensus change, no new opcode and no new contract.
 It calls ERC-5564's `announce()` as deployed.
 Existing `schemeId` 1 and `schemeId` 3 deployments are unaffected.
-ERC-5564 requires the ERC that standardizes a scheme to declare its `schemeId`,
+ERC-5564 requires the ERC that standardises a scheme to declare its `schemeId`,
 and this ERC declares `schemeId` 5.
 
 `schemeId` 5 departs from ERC-5564's conventions in three ways.
@@ -496,8 +496,7 @@ and, where a mistake is likely, the wrong output it distinguishes.
 | [`vectors/section-2.json`](../assets/eip-WWWW/vectors/section-2.json) | 6 | Sections 4, 5, 7 and 8: memos, their stealth keys and wire shape, and the address as the deciding test |
 | [`vectors/section-3.json`](../assets/eip-WWWW/vectors/section-3.json) | 2 | Sections 3 and 5: the payment secret at each counter, and the window |
 
-Section 1's rows are ERC-8441's, with the same values.
-`V1-06` was withdrawn in ERC-8441 when counter-based offset retries were removed; the remaining vector identifiers are retained.
+Section 1's rows are ERC-8441's, with the same values and identifiers, so there is no `V1-06`.
 The `V5-` prefix identifies `schemeId` 5 vectors, and ERC-KKKK's `section-4.json` continues the same identifiers.
 
 Two conventions apply to the vectors:
@@ -573,7 +572,7 @@ Anyone who obtains a channel key can link every past and future payment on that 
 and derive their payment secrets.
 Under a per-payment scheme the same loss affects one payment.
 A sender that wants to limit it SHOULD establish a new channel from time to time,
-at whatever its key source costs.
+at the cost of its key source.
 
 ### Spending once a CRQC exists
 
@@ -606,12 +605,12 @@ Section 2, item 3 keeps a key source's own secrets from giving the channel key.
 ### Sender state
 
 A sender that reuses a counter repeats a stealth address,
-which links two payments on chain and puts both on one key (Section 4).
+which links two payments on-chain and puts both on one key (Section 4).
 A sender that loses its counter and guesses too high is missed by scanners until they recover,
 and one that guesses too low reuses a counter.
 The recipient cannot detect either in time to warn the sender.
-So a sender persists the counter before each memo,
-and a sender that may have lost state establishes a new channel.
+Hence a sender that may have lost state establishes a new channel,
+and persists the counter before each memo.
 
 ### Lost keys
 

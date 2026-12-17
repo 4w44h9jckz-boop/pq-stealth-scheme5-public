@@ -17,9 +17,8 @@
   "files": {
     "section-1.json": {
       "sha256": "a44f202dac2fbcb321d5dd3c70b817aef39fa2f232ebaa363c895515efa331f1",
-      "rows_in_plan": 7,
-      "rows_present": 6,
-      "rows_withdrawn_or_reserved": 1
+      "rows_in_plan": 6,
+      "rows_present": 6
     },
     "section-2.json": {
       "sha256": "c5e60c1e1efb0c9a8f7f98e61831a9727d2f9a2cdc52239ccf2ad38980fee9fc",

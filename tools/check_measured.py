@@ -428,7 +428,8 @@ def main(argv: list[str]) -> int:
             # A 4-digit run counts only right before the word `gas`: the ERC writes figures
             # as plain digits ("1220 gas more"), and widening to every 4-digit run would
             # sweep in ERC numbers and years.
-            pattern_re = r"(?<![\d])(?<!\d )\b(\d{1,3}(?: \d{3})+|\d{5,}|\d{4}(?= gas\b))\b"
+            # Comma grouping ("88,170") is read the same way as space grouping.
+            pattern_re = r"(?<![\d])(?<!\d )(?<!\d,)\b(\d{1,3}(?:[ ,]\d{3})+|\d{5,}|\d{4}(?= gas\b))\b"
             # The elision exemption below applies ONLY inside the GENERATED SPANS of the
             # transcript files — the fenced bodies that follow an `<!-- output-of: ... -->`
             # marker, which are exactly the bytes an example-checker re-runs and compares.
@@ -464,6 +465,7 @@ def main(argv: list[str]) -> int:
                 if (
                     any(a <= m.start() < b for a, b in generated_spans)
                     and " " not in token
+                    and "," not in token
                     and m.start() > 0
                     and text[m.start() - 1] == "…"
                 ):
@@ -478,7 +480,7 @@ def main(argv: list[str]) -> int:
                         and any(c.isdigit() for c in head)
                     ):
                         continue
-                n = int(token.replace(" ", ""))
+                n = int(token.replace(" ", "").replace(",", ""))
                 if n in exempt:
                     continue
                 # Outside docs/, only figures near the word `gas` are in scope — and the

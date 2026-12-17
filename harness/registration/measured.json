@@ -7,8 +7,8 @@
     "contract_code_sha256": "aacd1016938b107361de63f20c358350de9f78fa6033b7727853f0229c94b82f"
   },
   "fixture": {
-    "name": "scheme5-demo-v4",
-    "sha256": "603da11f585acce64cc6b799ee62237f59360a85b733562c02b4b1564ab8b9cc"
+    "name": "scheme5-demo",
+    "sha256": "a17ae7b0cb2efc88c854624261a4228ac29c1ffb7c93423237ff981196fecae1"
   },
   "results": [
     {
