@@ -1,7 +1,7 @@
 ---
 eip: WWWW
 title: Stealth payments on pairwise channels
-description: ERC-5564 schemeId 5, one-byte memos that pay a recipient from a 32-byte key the sender and recipient already share, however it was established
+description: One-byte ERC-5564 schemeId 5 memos that pay a recipient from a 32-byte key both parties already share, however it was established
 author: namnc (@namnc)
 discussions-to: <ethereum-magicians thread, to be opened>
 status: Draft
@@ -26,18 +26,18 @@ From the key and a counter, both parties derive a fresh payment secret for each 
 with no public-key operation and nothing on the wire that names the counter.
 
 `schemeId` 5 does not specify how the channel key is established.
-It states what any way of establishing it has to guarantee (Section 2),
-and is otherwise the same whatever produced the key.
-[ERC-KKKK](./eip-KKKK.md) specifies one way: a recipient that opts in under ERC-8441 opens a channel from every `schemeId` 3 payment it receives,
+It states what any method of establishing the key has to guarantee (Section 2),
+and works the same way for every such method.
+[ERC-KKKK](./eip-KKKK.md) specifies one method: a recipient that opts in under ERC-8441 opens a channel from every `schemeId` 3 payment it receives,
 and as long as ML-KEM-1024 holds, an adversary who later gains a quantum computer
 still cannot tell from the announcement log who received any memo on such a channel.
-A key agreed any other way, for example in an authenticated session between the two parties, serves the same.
+A key agreed in another way, for example in person or in an authenticated session between the two parties, can be used in the same way.
 
 The scheme protects the announcement layer only.
 Each stealth address is still an ordinary externally owned account (EOA) controlled by a secp256k1 key,
 so spending stays vulnerable to a quantum attacker.
 It uses the deployed ERC-5564 announcer as it is, with no protocol change and no new contract.
-In exchange, the sender and the recipient each keep a channel key and a counter per channel.
+The sender and the recipient each have to keep a channel key and a counter per channel.
 
 | | `schemeId` 5 |
 |---|---|
@@ -61,12 +61,12 @@ after one exchange both parties share a secret,
 and a pseudorandom function (PRF) over a counter gives each later payment a fresh secret.
 Its announcement then carries only the one-byte view tag.
 
-Where the key comes from changes for reasons of its own:
-a cheaper or stronger exchange, a new way to carry a ciphertext, or a key the parties already share for another purpose.
-So this ERC specifies only what a payment on a channel is, and how both parties keep the channel,
-and leaves the key exchange out.
+The way the key is established can change without changing the payments,
+for example to a cheaper or stronger key exchange, or to a new way of carrying a ciphertext.
+This ERC therefore specifies only what a payment on a channel is and how both parties keep the channel,
+and leaves the key exchange to other specifications.
 
-On the other hand, both parties have to keep state, a channel has no forward secrecy,
+A channel also has drawbacks: both parties have to keep state, a channel has no forward secrecy,
 and an observer can tell memos from other announcements.
 A sender that cannot keep state pays under a per-payment scheme instead.
 
@@ -82,14 +82,14 @@ Notation:
 
 - `a || b` is byte concatenation, and `x[i..j]` is bytes `i` (inclusive) to `j` (exclusive) of `x`.
 - `u256be(b)` reads 32 bytes as an unsigned integer, most significant byte first.
-`u128be(i)` is the integer `i` as 16 bytes, most significant byte first.
+  `u128be(i)` is the integer `i` as 16 bytes, most significant byte first.
 - `n` is the order of the secp256k1 group and `G` is its generator.
-A valid scalar is an integer `k` with `0 < k < n`.
-A secp256k1 private scalar MUST be encoded as a 32-byte big-endian integer in this range.
-- Points use the compressed encoding of Standards for Efficient Cryptography 1 (SEC1): 33 bytes with tag `0x02` or `0x03`,
-whereas `uncompressed(P)` is the 65-byte SEC1 form `0x04 || x || y`.
+  A valid scalar is an integer `k` with `0 < k < n`.
+  A secp256k1 private scalar MUST be encoded as a 32-byte big-endian integer in this range.
+- Points use the compressed encoding of Standards for Efficient Cryptography 1 (SEC1): 33 bytes with tag `0x02` or `0x03`.
+  `uncompressed(P)` is the 65-byte SEC1 form `0x04 || x || y`.
 - `SHA256` is SHA-256 as specified in Federal Information Processing Standard (FIPS) 180-4,
-while `keccak256` is Ethereum's original Keccak-256.
+  and `keccak256` is Ethereum's original Keccak-256.
 - Domain separators are ASCII strings used as written, with no length prefix and no terminator.
 
 **Offset and view tag.** From a 32-byte payment secret `ss`:
@@ -120,11 +120,11 @@ address(stealth_pk) = keccak256(uncompressed(stealth_pk)[1..65])[12..32]
 These definitions are ERC-8441's, and differ from ERC-5564's `schemeId` 1 in four ways:
 
 1. The hashed secret is a payment secret (Section 3), not the ECDH shared point.
-2. ERC-5564's hash function `h` is made explicit SHA-256 under the domain separator `"pq-stealth/offset/v1"`.
+2. ERC-5564's hash function `h` is fixed as SHA-256 under the domain separator `"pq-stealth/offset/v1"`.
 3. ERC-5564 takes the view tag from the first byte of the digest that also becomes the scalar.
-Here the view tag is a separate digest under its own domain separator.
+   Here the view tag is a separate digest under its own domain separator.
 4. ERC-5564 uses the digest as the scalar with no range check.
-Here the range check above yields a valid scalar or fails.
+   Here the range check above yields a valid scalar or fails.
 
 ### 2. Channels
 
@@ -139,8 +139,8 @@ A channel runs in one direction.
 Two parties who pay each other use one channel each way, with independent keys.
 
 This ERC does not specify how `k_pairwise` is established, or how the sender learns `spending_pk`.
-That is the **key source**: a key exchange, an agreement out of band, or anything else.
-Whatever the key source, the following MUST hold:
+Whatever provides them is the channel's **key source**, for example a key exchange or a key agreed out of band.
+For every key source, the following MUST hold:
 
 1. **Same inputs.** Both parties hold the same `k_pairwise` and `spending_pk`.
 2. **Secrecy.** Only the two parties, and whoever either of them delegates to, can derive `k_pairwise`.
@@ -151,13 +151,13 @@ Whatever the key source, the following MUST hold:
    Two channels MUST have independent keys,
    and one key MUST NOT serve two channels, including the two directions between the same parties.
 4. **Consent.** A sender MUST NOT send a memo on a channel unless it knows that the recipient scans that channel for memos.
-   How it knows is the key source's to state:
-   ERC-KKKK has the recipient register the option,
-   and two parties who agree a key out of band agree this with it.
+   The key source specifies how the sender knows this:
+   under ERC-KKKK the recipient registers an option,
+   and two parties who agree a key out of band agree on this at the same time.
    A memo on a channel nobody scans is a lost payment.
 5. **Recovery.** A key source SHOULD let the recipient recover `k_pairwise` if it loses its state,
    for example by recomputing it from its own keys and data that stays retrievable.
-   Otherwise a lost key is every memo on the channel lost, until the sender is asked to pay again.
+   Otherwise a recipient who loses the key loses every memo on the channel, unless the sender pays again.
 
 ERC-KKKK derives `k_pairwise` from every ERC-8441 `schemeId` 3 payment to a recipient that opts in,
 and its `spending_pk` is the recipient's ERC-8441 spending key.
@@ -175,7 +175,7 @@ and derives its stealth key pair and address from `ss_i` and `spending_pk`, as i
 Counter 0 is never a memo:
 a key source whose key comes with a payment, such as ERC-KKKK's opening, already has that payment,
 and leaving counter 0 out keeps it from having a second secret derived from `k_pairwise`.
-Spending stays secp256k1 ECDSA on an ordinary EOA,
+Spending uses secp256k1 ECDSA from an ordinary EOA,
 so it needs no new verifier and no consensus change.
 
 ```
@@ -327,11 +327,11 @@ A scanner MUST skip a `schemeId` 5 announcement whose `ephemeralPubKey` is not e
 or whose `metadata` is empty (Section 9).
 A scanner MUST process each announcement only under the rules of the `schemeId` it carries.
 `schemeId` 5 has no registry entry of its own;
-ERC-KKKK uses its ERC-6538 slot for the options a recipient takes under ERC-8441.
+ERC-KKKK uses its [ERC-6538](./eip-6538.md) slot for the options a recipient takes under ERC-8441.
 
 ### 9. Errors and skips
 
-| condition | behaviour |
+| condition | behavior |
 |---|---|
 | `schemeId` other than 5 | not processed as a memo |
 | `metadata` empty | skip |
@@ -350,15 +350,15 @@ A scanner cannot tell these apart, so it skips the memo.
 
 ## Rationale
 
-### Why `schemeId` 5 does not care where the key comes from
+### Why `schemeId` 5 does not specify the key exchange
 
 A memo needs only a shared key and the recipient's spending key.
-The payment secret, the counter, the window, replay and recovery are the same whatever produced the key.
-Specifying them once lets a key exchange gain memos by deriving one more key,
-lets a scanner accept keys from a new source without a second message format,
-and keeps open choices, such as where a post-quantum ciphertext is carried, out of the memo.
-Section 2 states what a key source has to provide,
-so a new one can be checked against a list rather than against one example.
+The payment secret, the counter, the window, replay and recovery do not depend on how the key was produced.
+If they are specified once, a key exchange only has to derive one more key to support memos,
+and a scanner can accept keys from a new source without a new message format.
+Questions such as where a post-quantum ciphertext is carried stay out of the memo format.
+Section 2 lists what a key source has to provide,
+so that a new key source can be checked against that list.
 
 The same construction is used by Bitcoin Improvement Proposal (BIP) 47 reusable payment codes,
 which derive many addresses per sender and recipient from one notification and an index,
@@ -377,8 +377,8 @@ Memos therefore start at counter 1, whatever the key source, so the window rules
 A counter in each memo would show every observer the position of each payment in its channel,
 and the age of a channel from a large counter.
 Both sides derive the counter instead.
-In turn, a scanner tries a window of counters,
-and misses a sender that skips more than `SCAN_LOOKAHEAD` counters until it recovers (Section 6).
+As a result, a scanner has to try a window of counters,
+and misses the memos of a sender that skips more than `SCAN_LOOKAHEAD` counters until it recovers (Section 6).
 `SCAN_LOOKAHEAD` is fixed at 20, as BIP 44 fixes its gap limit at 20,
 because implementations have to agree on it.
 Each counter in a window costs two SHA-256 calls, one for `ss_c` and one for its view tag,
@@ -423,7 +423,7 @@ The view tag can then stay the single byte of ERC-5564,
 and ERC-5564's token metadata stays where it is.
 A wider tag would let a scanner decide on the tag alone,
 but would move the token metadata and add nothing the address comparison does not give.
-In turn, a matching tag costs an address derivation, for about 1 in 256 counters in a window.
+The cost is one address derivation for each counter in a window whose tag matches, about 1 in 256.
 
 ### On-chain state
 
@@ -462,15 +462,15 @@ Each measured payment announces, funds the derived address, and spends from it w
 A token payment adds the token transfer.
 Unless the sender sponsors gas, it also needs a transaction that funds the stealth EOA,
 which links addresses (Security Considerations).
-What establishing the key costs is the key source's:
-ERC-KKKK's opening is an ordinary ERC-8441 payment, once per channel.
+The cost of establishing the key depends on the key source.
+Under ERC-KKKK it is an ordinary ERC-8441 payment, once per channel.
 
 ## Backwards Compatibility
 
 This ERC needs no consensus change, no new opcode and no new contract.
 It calls ERC-5564's `announce()` as deployed.
 Existing `schemeId` 1 and `schemeId` 3 deployments are unaffected.
-ERC-5564 requires the ERC that standardises a scheme to declare its `schemeId`,
+ERC-5564 requires the ERC that standardizes a scheme to declare its `schemeId`,
 and this ERC declares `schemeId` 5.
 
 `schemeId` 5 departs from ERC-5564's conventions in three ways.
@@ -502,18 +502,18 @@ The `V5-` prefix identifies `schemeId` 5 vectors, and ERC-KKKK's `section-4.json
 
 Two conventions apply to the vectors:
 
-- **The range check's failure is tested synthetically.**
-No findable `ss` produces a `base` that is 0 or at least `n`,
-so V1-03 and V1-04 supply `base` directly.
-- **The rows start from a key, not a key exchange.**
-Every row takes the channel key of ERC-KKKK's V5-12 and V5-10's `spending_pk`.
-Any 32 bytes would do; using one key lets the rows share it.
+- The range check's failure is tested synthetically.
+  No findable `ss` produces a `base` that is 0 or at least `n`,
+  so V1-03 and V1-04 supply `base` directly.
+- The rows start from a key, not a key exchange.
+  Every row takes the channel key of ERC-KKKK's V5-12 and V5-10's `spending_pk`.
+  Any 32 bytes would do; using one key lets the rows share it.
 
 ```
 V5-01  k_pairwise = d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0
        ss_1       = 2bd6df09e08c918174c6bc74c14efc3f617257a5e86b0a633cb877452b58d3dc
        ss_2       = 7ee5e4993c9427ca2a7977dc503f295c827af2ccce67c7fde2670133546d1758
-       ss_2^64    = 05c7a61bd215fede00f8a28c6f368fdb773b6d18c2ea7ce514ce868ad203413e
+       ss_(2^64)  = 05c7a61bd215fede00f8a28c6f368fdb773b6d18c2ea7ce514ce868ad203413e
 
 V5-02  spending_pk = 03baf7689c0a3558fb604589036a8d1e4b685d909f6e0e2c6018a14049ae64ec26
        counter 1: announce(5, d8da099cb0113f356e21b639892353e944d5173a, empty, c8)
@@ -536,12 +536,12 @@ With ERC-KKKK's key source this holds now and after the adversary builds a crypt
 It does nothing for the rest of the on-chain transaction graph:
 
 - The sender's funding transfer to the stealth address is public,
-as in any stealth-address scheme.
+  as in any stealth-address scheme.
 - A recipient who spends from or sweeps several stealth addresses into one account links them,
-to each other and to that account.
+  to each other and to that account.
 - A stealth EOA that receives only tokens needs ETH for gas.
-Whoever funds it is linked to it,
-so ERC-5564's discussion of recipients' transaction costs applies unchanged.
+  Whoever funds it is linked to it,
+  so ERC-5564's discussion of recipients' transaction costs applies unchanged.
 - Timing and amounts can correlate payments.
 
 ### A channel is no stronger than its key
@@ -559,7 +559,7 @@ so an observer can count memos.
 Without the channel key,
 an observer can neither tell which channel a memo belongs to nor link it to how the key was established,
 since the view tag and address of each memo are derived from the channel key.
-What a key source's own messages reveal is the key source's to state.
+A key source states what its own messages reveal.
 
 ERC-5564's `Announcement` event records the calling account as an indexed topic.
 A sender that announces every payment from one account links its own announcements to each other,
@@ -610,8 +610,8 @@ which links two payments on chain and puts both on one key (Section 4).
 A sender that loses its counter and guesses too high is missed by scanners until they recover,
 and one that guesses too low reuses a counter.
 The recipient cannot detect either in time to warn the sender.
-Hence a sender that may have lost state establishes a new channel,
-and persists the counter before each memo.
+So a sender persists the counter before each memo,
+and a sender that may have lost state establishes a new channel.
 
 ### Lost keys
 

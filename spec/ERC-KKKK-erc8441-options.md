@@ -1,6 +1,6 @@
 ---
 eip: KKKK
-title: ERC-8441 options, pairwise channels and blob delivery
+title: Channel and blob options for ERC-8441
 description: Two opt-in options for ERC-8441 schemeId 3 recipients, a pairwise channel from every payment and a ciphertext carried in a blob
 author: namnc (@namnc)
 discussions-to: <ethereum-magicians thread, to be opened>
@@ -26,8 +26,8 @@ each by setting one bit of a one-byte entry it registers with [ERC-6538](./eip-6
   The payment, its address, its view tag and its channel are unchanged.
   A blob is pruned after about 18 days,
   so this ERC also specifies what a scanner does with an announcement whose blob it cannot obtain:
-  it holds it, reports nothing for it,
-  and resolves it when the ciphertext reaches it again, from anyone, and authenticates.
+  it holds the announcement, reports nothing for it,
+  and resolves it once anyone delivers a ciphertext that authenticates against it.
 
 ERC-8441 itself is unchanged.
 A sender or scanner that implements ERC-8441 alone interoperates with one that implements this ERC,
@@ -37,12 +37,12 @@ and a sender uses an option only with a recipient that has taken it.
 
 The ciphertext is almost all of an ERC-8441 announcement:
 1568 of its 1602 bytes, which puts its gas on the [EIP-7623](./eip-7623.md) calldata floor at about three times a classical announcement's (Cost).
-The two options remove it in two complementary ways.
+Each option reduces this cost in a different way.
 
 An ERC-8441 payment already performs a hybrid key exchange with its recipient.
 Deriving a channel key from the same exchange gives the payer and the recipient a channel
 without a second public-key operation, a second ciphertext, or a second registration,
-and a payer that pays the same recipient again announces one byte instead of 1601.
+and a payer that pays the same recipient again announces one byte instead of 1602.
 That removes the ciphertext from every later payment to the same recipient,
 but not from the first, and not from payments to recipients who are paid once.
 
@@ -52,7 +52,7 @@ as long as a recipient who misses the window can still recover its payment.
 
 Both change what a recipient's scanner has to do,
 so a sender needs to know the recipient has taken them before it relies on them.
-One registered byte says so, without touching ERC-8441's own registration.
+One registered byte tells the sender, without changing ERC-8441's own registration.
 
 ## Specification
 
@@ -103,6 +103,12 @@ bit 1, 0x02   BLOB      reads schemeId 3 payments in the blob form       (Sectio
 6. A recipient who clears a bit, or the entry, SHOULD keep scanning what it took on before the change:
    its open channels for memos sent before the sender read the new entry,
    and its held announcements (Section 11).
+7. An ERC-6538 entry is usually authorized by a secp256k1 key, as the registering account or through a signature,
+   and a quantum computer can forge either.
+   Once a sender considers such forgery possible, it MUST NOT use an option
+   unless the current entry sets it and an entry the sender read before that point also set it,
+   or the sender can authenticate the change by other means.
+   A forged entry can then only make the sender pay in the calldata form (Security Considerations).
 
 The entry carries no key: the keys are the recipient's ERC-8441 keys, registered under `schemeId` 3 (Section 3).
 `schemeId` 5 has no entry of its own (ERC-WWWW Section 8), so this ERC uses its slot.
@@ -113,10 +119,10 @@ ML-KEM-1024 is as specified in FIPS 203:
 
 - Key generation starts from the 64-byte seed `(d, z)`: `(ek, dk) = ML-KEM.KeyGen_internal(d, z)` (FIPS 203 Algorithm 16).
 - Encapsulation is FIPS 203 `ML-KEM.Encaps(ek)` (Algorithm 20).
-The deterministic `ML-KEM.Encaps_internal(ek, m)` (Algorithm 17) is used only in the test vectors (Test Cases).
+  The deterministic `ML-KEM.Encaps_internal(ek, m)` (Algorithm 17) is used only in the test vectors (Test Cases).
 - Decapsulation is FIPS 203 `ML-KEM.Decaps(dk, ct)`, or `ML-KEM.Decaps_internal` on a `dk` expanded from `(d, z)`.
-ML-KEM rejects implicitly:
-a well-formed ciphertext that was not intended for `dk` decapsulates to a pseudorandom value, not to an error.
+  ML-KEM rejects implicitly:
+  a well-formed ciphertext that was not intended for `dk` decapsulates to a pseudorandom value, not to an error.
 
 The recipient's keys are its ERC-8441 keys, registered under `schemeId` 3:
 
@@ -146,11 +152,11 @@ Both calls take the same six inputs.
 
 1. `ss_ec` MUST be the 32-byte x-coordinate alone.
 2. `epk` and `viewing_pk_ec` MUST be their 33-byte compressed encodings.
-`ct` MUST be the 1568-byte ML-KEM ciphertext,
-and `ek` the 1568-byte encapsulation key as registered.
+   `ct` MUST be the 1568-byte ML-KEM ciphertext,
+   and `ek` the 1568-byte encapsulation key as registered.
 3. The input order MUST be exactly as shown,
-with `DS` first,
-and the output MUST be the full 32-byte digest.
+   with `DS` first,
+   and the output MUST be the full 32-byte digest.
 
 Every field has a fixed length, so plain concatenation encodes the inputs unambiguously.
 
@@ -171,7 +177,7 @@ It departs from the exact shape in three ways:
 the inputs are concatenated rather than given as a list,
 which SP 800-227 §4.6.2 allows when the encoding is unambiguous;
 and it is a bare hash, not SP 800-56C's one-step key derivation function (KDF), which prefixes a 32-bit counter.
-With the hash modelled as a random oracle,
+With the hash modeled as a random oracle,
 hashing both shared secrets together with both ciphertexts yields a KEM that is indistinguishable under adaptive chosen-ciphertext attack (IND-CCA)
 if either component KEM is IND-CCA,
 and the two domain separators make `ss_3` and `k_pairwise` independent outputs of it.
@@ -272,9 +278,11 @@ for j in 0 .. 51:
 1. `index` MUST be at most 4045, so that the ciphertext ends inside the blob.
 2. The sender MUST write `0x00` in byte 0 of each of the 51 field elements, and `0^13` after `ct`.
 3. A scanner reads
+
    ```
    ct = (blob[32(index+j)+1 .. 32(index+j)+32] for j in 0 .. 51, concatenated)[0 .. 1568]
    ```
+
    and MUST ignore byte 0 of each field element and the 13 bytes after `ct`.
 4. The blob's other field elements are not this ERC's.
    A blob MAY carry several ciphertexts, up to 80, each named by its own announcement, and MAY carry other data.
@@ -287,7 +295,7 @@ ephemeralPubKey = epk(33) || versioned_hash(32) || index(2)                     
 ```
 
 1. `stealthAddress`, `epk` and `metadata` are the calldata form's,
-   including ERC-5564's optional token metadata after the view tag.
+   including [ERC-5564](./eip-5564.md)'s optional token metadata after the view tag.
 2. `versioned_hash` is the versioned hash of the blob that carries `ct`.
    Its first byte MUST be `0x01`.
 3. `index` is the field element at which `ct` starts (Section 7).
@@ -363,7 +371,7 @@ A held announcement is resolved by any of the following:
    A checked blob decides every held announcement that names it, as Section 10, item 1 does.
    A blob that fails the check decides nothing.
 
-Delivered data needs no trust in the deliverer:
+The scanner does not need to trust whoever delivers the data:
 `ss_3` binds `epk` and `ct`, so data other than what the sender used fails Section 6's address check,
 and a blob authenticates against the versioned hash its block committed to.
 A new payment does not resolve an old one: the old payment's stealth key needs the old payment secret.
@@ -376,11 +384,12 @@ only the calldata form of the same payment (item 2), or scanning the announcemen
 
 ### 12. Errors and skips
 
-| condition | behaviour |
+| condition | behavior |
 |---|---|
 | `schemeId` 5 entry empty, or not one byte | no option taken: calldata form, and no memo (Section 2) |
 | `schemeId` 5 entry with bits other than 0 and 1 set | those bits ignored (Section 2) |
 | entry to register with neither bit 0 nor bit 1 set | error, at registration |
+| option set by an entry change the sender read after forgery became possible | option not used: calldata form (Section 2) |
 | opening matched, CHANNEL not set by the recipient | the payment alone; no channel, no memo |
 | opening for a channel already held | the channel unchanged, the payment not reported again (Section 6) |
 | view tag or address check failed | skip, and no channel is opened (Section 6) |
@@ -410,8 +419,8 @@ and the CHANNEL option is exactly whether a recipient accepts `schemeId` 5 memos
 so its ERC-6538 slot carries the options without changing ERC-8441's registration.
 One byte keeps the registration to a single storage slot (Cost).
 
-This is a choice, and the alternative is a flag in ERC-8441's own registration:
-one registration instead of two, at the cost of changing ERC-8441's meta-address format.
+The alternative is a flag in ERC-8441's own registration.
+It would need one registration instead of two, but would change ERC-8441's meta-address format.
 If ERC-8441 defines such a signal, a sender MAY take it in place of this entry.
 
 Reserved bits are ignored rather than refused,
@@ -443,7 +452,7 @@ so a wallet implements the exchange once.
 
 ### Why the blob form is the same payment
 
-The blob changes where `ct` is and nothing about what it is.
+The blob form changes only where `ct` is carried.
 If the blob form had its own payment secret, for example under its own domain separator,
 announcing it again in calldata would be a different payment to a different address,
 and the recipient could not recover the original from it.
@@ -492,14 +501,14 @@ so only a match, or a blob checked against the versioned hash, resolves one.
 
 This section is not normative.
 
-A blob is pruned by consensus clients after about 18 days (4096 epochs),
-and a channel concentrates what is lost when an opening is:
-the opening's own payment and every memo on its channel stay unusable until its ciphertext is recovered.
+Consensus clients prune a blob after about 18 days (4096 epochs).
+If an opening's ciphertext is lost,
+the opening's own payment and every memo on its channel stay unusable until the ciphertext is recovered.
 This is why the blob form needs its own opt-in and specifies recovery.
 Calldata and event logs are not permanent either:
 under [EIP-4444](./eip-4444.md), execution clients may stop serving old history,
 and clients have begun to let operators drop the history from before the Merge.
-The difference is the length of the window and who keeps the data after it, not permanence.
+Blobs and calldata differ in how long the data is served and in who keeps it afterwards.
 
 A recipient offline past the window cannot tell which blob-form announcements in the gap are its own.
 It learns of a payment off chain, or by fetching every blob-form ciphertext in the gap from an archive,
@@ -553,9 +562,9 @@ This repository does not measure it.
 
 | schemeId | entry | vs schemeId 1's 66 B | gas |
 |---|---|---|---|
-| 1 (classical) | 66 B meta-address | 1.0x | 115310 |
-| 3 | 1634 B meta-address, ERC-8441's | 24.8x | 1240259 |
-| 5 | 1 B: the options | 0.0x | 47181 |
+| 1 (classical) | 66 B meta-address | 1.00x | 115310 |
+| 3 | 1634 B meta-address, ERC-8441's | 24.76x | 1240259 |
+| 5 | 1 B: the options | 0.02x | 47181 |
 
 ERC-6538 writes the entry to contract storage, one slot per 32 bytes.
 Storage writes make up most of this cost, and it is paid once per recipient.
@@ -608,20 +617,20 @@ ML-KEM-1024 values come from NIST's Automated Cryptographic Validation Protocol 
 and each row that uses one names its ACVP test case.
 Every other value follows from this document.
 
-- **Encapsulation is pinned through `Encaps_internal`.**
-The rows fix `m` and use `ML-KEM.Encaps_internal(ek, m)`,
-so they pin `ct`, `ss_pq`, `ss_3` and the channel key.
-A sender using `ML-KEM.Encaps(ek)` opens different,
-equally valid channels.
-Every scanner-side vector applies to it unchanged.
-- **ML-KEM's edge cases are NIST's own.**
-V5-15 takes an ACVP `modified ciphertext` case,
-so implicit rejection is checked against NIST's expected value,
-and V5-14 and V5-16 a `valid decapsulation` case.
-ACVP gives those keys only in expanded form,
-so the rows also give `ss_pq` for an implementation that holds keys as `(d, z)` seeds.
-- **The versioned hash is a placeholder.**
-Computing a KZG commitment needs EIP-4844's trusted setup, which neither the generator nor the reference carries.
+- Encapsulation is pinned through `Encaps_internal`.
+  The rows fix `m` and use `ML-KEM.Encaps_internal(ek, m)`,
+  so they pin `ct`, `ss_pq`, `ss_3` and the channel key.
+  A sender using `ML-KEM.Encaps(ek)` opens different,
+  equally valid channels.
+  Every scanner-side vector applies to it unchanged.
+- ML-KEM's edge cases are NIST's own.
+  V5-15 takes an ACVP `modified ciphertext` case,
+  so implicit rejection is checked against NIST's expected value,
+  and V5-14 and V5-16 a `valid decapsulation` case.
+  ACVP gives those keys only in expanded form,
+  so the rows also give `ss_pq` for an implementation that holds keys as `(d, z)` seeds.
+- The versioned hash is a placeholder.
+  Computing a KZG commitment needs EIP-4844's trusted setup, which neither the generator nor the reference carries.
 
 V5-12's channel key is the one ERC-WWWW's rows start from.
 
@@ -671,7 +680,7 @@ so it derives every channel key and sees every memo to the recipient on those ch
 That includes every future memo on channels opened while it held the key:
 replacing the tracking key stops it from opening new channels, not from following existing ones,
 which end only when every sender opens a new channel.
-What it can do with a channel key is ERC-WWWW's to state (ERC-WWWW, Security Considerations).
+ERC-WWWW states what it can do with a channel key (ERC-WWWW, Security Considerations).
 
 ### Channel flooding
 
@@ -730,6 +739,19 @@ and that payment has no post-quantum announcement privacy and opens no channel.
 ERC-8441's rules on scheme selection apply.
 Anyone who can keep a sender from reading the recipient's entry makes it pay in the calldata form with no channel,
 which costs more and loses nothing.
+
+### Forged entries
+
+An adversary who can forge the authorization of a recipient's entry, usually a secp256k1 signature, can replace the entry.
+An entry that clears a bit makes senders pay in the calldata form, which costs more and loses nothing.
+An entry that sets a bit can lose payments.
+With BLOB set, senders pay in a form the recipient's scanner skips,
+and each such payment is lost once its blob is pruned, unless its ciphertext is delivered again.
+With CHANNEL set, senders send memos the recipient does not scan,
+and it finds them only if it later takes the option and scans the channel from its opening (ERC-WWWW Section 6).
+Section 2, item 7 has a sender ignore bits set after forgery became possible,
+so a forged entry can at most have the effect of clearing bits.
+ERC-8441's meta-address under `schemeId` 3 can be replaced in the same way, which is outside this ERC.
 
 ## Copyright
 

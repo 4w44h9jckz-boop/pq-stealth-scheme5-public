@@ -1,7 +1,7 @@
-//! schemeId 5: stealth payments on a pairwise channel. A sender and a recipient who already
-//! share a 32-byte channel key pay each other with one-byte memos, however they came to share
-//! it. ERC-8441's schemeId 3 gets two options: every payment can also open a channel, and its
-//! ciphertext can travel in an EIP-4844 blob.
+//! schemeId 5: stealth payments on a pairwise channel. A sender pays a recipient with one-byte
+//! memos from a 32-byte channel key the two already share, however they came to share it.
+//! ERC-8441's schemeId 3 gets two options: every payment can also open a channel, and its
+//! ciphertext can be carried in an EIP-4844 blob.
 //!
 //! Specification: two documents.
 //!
@@ -23,9 +23,9 @@
 //!
 //! | | opening | later payments | account |
 //! |---|---|---|---|
-//! | a schemeId 3 payment | 1 602 B, unchanged | **1 B** memo, the view tag | plain EOA |
-//! | the same, in the blob form | 68 B, with `ct` in a blob | **1 B** memo, the view tag | plain EOA |
-//! | any other way to share a key | off chain | **1 B** memo, the view tag | plain EOA |
+//! | a schemeId 3 payment | 1 602 B, unchanged | 1 B memo, the view tag | plain EOA |
+//! | the same, in the blob form | 68 B, with `ct` in a blob | 1 B memo, the view tag | plain EOA |
+//! | any other way to share a key | off chain | 1 B memo, the view tag | plain EOA |
 //!
 //! # Role separation
 //!

@@ -27,8 +27,8 @@ python3 harness/bench.py all --update
 Pass `announcement`, `registration`, or `payment` instead of `all` for one benchmark.
 
 `measured.json` stores hardfork, contract identity, fixture identity, calldata length, zero-byte count, and `gasUsed`.
-Each row also carries `payload_zero_bytes` and `upper_bound_gas` -- what the same transaction would cost with no zero byte in its payload.
-That one is DERIVED from the row beside it by `harness/eip7623.py`, not measured, and it is the only published number that is not a receipt.
+Each row also carries `payload_zero_bytes` and `upper_bound_gas`: what the same transaction would cost with no zero byte in its payload.
+That figure is derived from the row beside it by `harness/eip7623.py`, not measured, and it is the only published number that is not a receipt.
 
 ## How the committed receipts were produced
 
@@ -36,7 +36,7 @@ The committed `measured.json` files were written by `python3 harness/bench.py al
 on Anvil from Foundry 1.5.1-stable, at the Prague hardfork, and `--check` passes against them.
 Before the move to ML-KEM-1024, the same Anvil also reproduced every receipt this tree had
 committed for ML-KEM-768, which had been executed with revm 19.7.0 because Foundry could not be
-installed where they were produced. The receipts were re-measured again for the generic
+installed where they were produced. The receipts were re-measured for the generic
 channel, whose fixture changed (the opening is now announced under schemeId 3), and once
 more when schemeId 5's entry became the options byte, whose fixture bytes are unchanged.
 

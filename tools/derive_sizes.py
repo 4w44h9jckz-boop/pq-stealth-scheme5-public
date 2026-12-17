@@ -164,9 +164,9 @@ META = {
 # is exactly the case rule #54 covers.
 META_CLASSICAL = 2 * SPENDING_PK          # ERC-5564 schemeId 1: spending || viewing
 REGISTRATION_RATIOS = {
-    "1": (META_CLASSICAL, "1.0"),
-    "3": (1_634, "24.8"),
-    "5": (1, "0.0"),
+    "1": (META_CLASSICAL, "1.00"),
+    "3": (1_634, "24.76"),
+    "5": (1, "0.02"),
 }
 
 # WHAT THE WORST-CASE CALLDATA CONVENTION OVERSTATES BY, derived rather than described.
@@ -276,7 +276,7 @@ def main() -> int:
     print(f"\nregistration calldata, per the cost table, against schemeId 1's "
           f"{META_CLASSICAL} B")
     for name, (size, quoted) in REGISTRATION_RATIOS.items():
-        derived = f"{size / META_CLASSICAL:.1f}"
+        derived = f"{size / META_CLASSICAL:.2f}"
         mark = "ok" if derived == quoted else "MISMATCH"
         print(f"  schemeId {name:<20}{size:>6} B   {derived:>6}x   spec {quoted:>6}x   {mark}")
         if derived != quoted:

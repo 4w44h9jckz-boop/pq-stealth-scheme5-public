@@ -128,10 +128,10 @@ def main() -> int:
     case("a wider options entry exits 1", rc, 1)
     case("and names schemeId 5's entry", "schemeId 5 meta-address: derived 2" in out, True)
 
-    rc, out = run(('"3": (1_634, "24.8")', '"3": (1_634, "24.7")'))
+    rc, out = run(('"3": (1_634, "24.76")', '"3": (1_634, "24.75")'))
     case("a wrong registration ratio exits 1", rc, 1)
     case("and names the schemeId and both ratios",
-         "24.8" in out and "24.7" in out, True)
+         "24.76" in out and "24.75" in out, True)
 
     # The figure this replaced -- "a few hundred gas" -- survived being re-pointed at a
     # payload five times smaller than the one it was calibrated for, because prose carries no

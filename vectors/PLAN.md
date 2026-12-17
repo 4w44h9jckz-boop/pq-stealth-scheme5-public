@@ -1,4 +1,4 @@
-# Conformance vector plan — schemeId 5 memos, and ERC-8441's channel and blob options
+# Conformance vector plan: schemeId 5 memos, and ERC-8441's channel and blob options
 
 ## 1. Each test vector is explainable
 
@@ -25,43 +25,43 @@ true` and a `provisional_because`.
 
 | tier | covers | oracle | who generates it |
 |---|---|---|---|
-| 1 | ML-KEM-1024 itself | **FIPS 203 / NIST ACVP** | nobody — vendored at a pinned commit |
-| 2 | **everything below** | the specification text | a standalone generator, no project code |
+| 1 | ML-KEM-1024 itself | FIPS 203 / NIST ACVP | nobody: vendored at a pinned commit |
+| 2 | everything below | the specification text | a standalone generator, no project code |
 
 ### One recipient, three KEM keys
 
 NIST's ACVP keygen, encapsulation and decapsulation cases use different keys, and the
 generator runs no KEM, so the rows use three keys:
 
-- **V5-10's recipient** holds the `(d, z)` of an ACVP keygen case, so its schemeId 3
+- V5-10's recipient holds the `(d, z)` of an ACVP keygen case, so its schemeId 3
   meta-address carries NIST's `ek`. It is not ERC-8441's V3-09 recipient.
-- **V5-12's channel key** comes from an ACVP encapsulation case (`ek`, `m`, `ct`, `ss_pq`) and
+- V5-12's channel key comes from an ACVP encapsulation case (`ek`, `m`, `ct`, `ss_pq`) and
   a fixed `esk`. The memo rows V5-01 to V5-08 start from that key and V5-10's `spending_pk`,
-  so they pin schemeId 5 without any KEM. ERC-WWWW does not care where a key comes from, and
+  so they pin schemeId 5 without any KEM. ERC-WWWW does not specify where a key comes from, and
   any 32 bytes would do; V5-12's is used so every row shares one.
-- **V5-14, V5-15 and V5-16** take an ACVP decapsulation case, whose `dk` exists only in
+- V5-14, V5-15 and V5-16 take an ACVP decapsulation case, whose `dk` exists only in
   expanded form, as the recipient's KEM key, and give `ss_pq` for an implementation that holds
   keys as `(d, z)` seeds. The blob rows VB-01 to VB-05 carry V5-14's opening in the blob form,
   so they need no further KEM case.
 
 ---
 
-## 2. Section1 — common definitions
+## 2. Section1: common definitions
 
 | id | claim | given | expect | wrong |
 |---|---|---|---|---|
 | V1-01 | `H(ss) = SHA256(DS_offset ‖ ss)`, range-checked | a fixed `ss` | `base`, and `offset = base` | — |
-| V1-02 | **every digest is big-endian** | an `ss` whose digest starts `0x01` and ends `0x80` | the integer, MSB first | little-endian read gives a different scalar, therefore a different address, therefore **funds the recipient cannot spend**. Silent and total |
-| V1-03 | the range check MUST reject `base = 0` | `base = 0x00…00` | failure | `offset = 0` — no range check, and the stealth address is then the address of `spending_pk` itself |
+| V1-02 | every digest is big-endian | an `ss` whose digest starts `0x01` and ends `0x80` | the integer, MSB first | a little-endian read gives a different scalar and a different address, so the payment goes to an address the recipient cannot spend from, with no error |
+| V1-03 | the range check MUST reject `base = 0` | `base = 0x00…00` | failure | `offset = 0`: no range check, and the stealth address is then the address of `spending_pk` itself |
 | V1-04 | the range check MUST reject `base = n` | `base = n_secp256k1` | failure | reduced mod n to 0, which some libraries do silently |
-| V1-05 | `base = n − 1` is **valid** | `base = n − 1` | `offset = n − 1` | rejected — an off-by-one in the bound loses a legitimate payment |
-| V1-06 | ~~the counter byte is a single byte appended~~ WITHDRAWN: Section 1 does not retry with a counter, as in ERC-8441 | — | — | — |
+| V1-05 | `base = n − 1` is valid | `base = n − 1` | `offset = n − 1` | rejected: an off-by-one in the bound loses a legitimate payment |
+| V1-06 | WITHDRAWN: Section 1 does not retry with a counter, as in ERC-8441 | — | — | — |
 | V1-07 | `view_tag = SHA256(DS_viewtag ‖ ss)[0]` | a fixed `ss` | one byte | an eight-byte tag, `[0..8]`, which matches nothing a conforming sender emits; taking `[31]` instead of `[0]`; or the leading byte of `H(ss)` instead of a separate digest |
 
 Section1 is ERC-8441's, row for row: every value in `section-1.json` is the same, and only
 V1-07's note differs, because it cites this document's sections.
 
-## 3. Section2 — schemeId 5 memos (ERC-WWWW)
+## 3. Section2: schemeId 5 memos (ERC-WWWW)
 
 ERC-WWWW Sections 1, 4, 5, 7 and 8: memos, their stealth keys and wire shape, and the address
 as the deciding test. ERC-8441's own rows (its key generation, meta-address decoding,
@@ -76,7 +76,7 @@ encapsulation key check and announcement parsing) are ERC-8441's vectors and are
 | V5-06 | the view tag is `metadata[0]`, and later bytes are ignored | a memo's `metadata` = the tag alone, then the tag and ERC-5564's 56-byte native-token block | both parse, to the same tag | requiring `metadata` to be exactly one byte, which skips every sender following ERC-5564's token-metadata recommendation |
 | V5-08 | the announced `stealthAddress` decides a memo | V5-12's channel at `h = 0`; the memo at counter 1, then with another address | match; skip, and `h` stays 0 | matching memos on the one-byte tag, which foreign memos carry 1 time in 256 per counter tried |
 
-## 4. Section3 — the counter secret and the window (ERC-WWWW)
+## 4. Section3: the counter secret and the window (ERC-WWWW)
 
 ERC-WWWW Sections 3 and 5: the payment secret at each counter, and the scanner's window.
 
@@ -85,7 +85,7 @@ ERC-WWWW Sections 3 and 5: the payment secret at each counter, and the scanner's
 | V5-01 | `ss_i = SHA256("pq-stealth/pairwise-payment/v1" ‖ k_pairwise ‖ u128be(i))` | V5-12's key, counters 1, 2 and 2^64 | three payment secrets and view tags | an 8-byte counter, a little-endian one, or the separator appended: each a different secret, and the counter is never published to correct it |
 | V5-07 | the window: a memo is tried at every unmatched counter `c ≥ 1` with `h − SCAN_LOOKAHEAD < c ≤ h + SCAN_LOOKAHEAD` | V5-12's channel just opened, `h = 0`, `SCAN_LOOKAHEAD = 20`, memos sent at counters 21, 20, 1, 1, 21, 41, 2, 22 | skip, match 20, match 1, skip, match 21, match 41, skip, match 22 | trying only counters above `h`, which loses out-of-order memos; an unbounded window below `h`; or matching a replayed memo twice |
 
-## 5. Section4 — the options entry and the channel option (ERC-KKKK)
+## 5. Section4: the options entry and the channel option (ERC-KKKK)
 
 ERC-KKKK Sections 2 to 6: the options entry, the recipient's keys, the channel key and the
 inputs it binds, the opening as an unchanged ERC-8441 payment, matching an opening, and
@@ -105,7 +105,7 @@ replayed and re-delivered openings.
 | V5-15 | a view-tag mismatch is a skip that opens nothing, and decapsulation does not fail | ACVP decapsulation tcId 97, `modified ciphertext`, as the recipient's KEM key; an opening with the derived address and a wrong tag | 32 bytes and no error; skip, nothing opened; match and open after correcting only the tag | opening a channel because decapsulation succeeded, which keeps a channel for every schemeId 3 payment anyone publishes |
 | V5-16 | a replayed opening opens one channel and reports no second payment, and re-delivers the channel to a scanner that missed it | V5-14's opening and its memo at counter 1, in two orders: opening, memo, opening; then memo, opening, memo | match 0, match 1, skip; one channel, `h = 1`. Then skip, match 0, match 1 | opening the channel again, which rewinds `h` or reports counter 0 twice; or refusing a replay outright, which leaves a scanner that missed the opening without its channel |
 
-## 6. Section5 — the blob option (ERC-KKKK)
+## 6. Section5: the blob option (ERC-KKKK)
 
 ERC-KKKK Sections 7 to 11: the layout of a ciphertext in a blob, the 67-byte blob form, which
 form an announcement is, the scanner with and without the blob, and recovery. Every row uses
@@ -136,5 +136,6 @@ V5-14's opening and recipient. The versioned hash is a placeholder (Section 8).
 | sender randomness and counter non-reuse | properties of a sequence of calls |
 | the master-recovery hazard | an assertion about what an implementation must not disclose |
 | recovery with a wider window | a choice of the recovering scanner; the reference tests it as a unit |
+| a sender ignoring options set after forgery became possible (ERC-KKKK Section 2, item 7) | it depends on when the sender considers forgery possible, which is a policy and not an input |
 | a blob's KZG commitment and versioned hash (ERC-KKKK Section 8) | the commitment needs EIP-4844's trusted setup, which neither the generator nor the reference carries; a consensus client checks a blob against its versioned hash, and the rows use a placeholder hash |
 | a wrong ciphertext delivered for a held announcement (ERC-KKKK Section 11) | V5-14's KEM key is NIST's expanded `dk`, with one ciphertext and its `ss_pq`, so another ciphertext's implicit-rejection value under it is not NIST's; the reference tests the case with keys it generates, unit-tested |

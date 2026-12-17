@@ -1,15 +1,15 @@
-# PQ Stealth Addresses - schemeId 5
+# PQ stealth addresses: schemeId 5
 
 Pairwise stealth-address channels for Ethereum:
 one `schemeId` extending [ERC-5564](https://eips.ethereum.org/EIPS/eip-5564)
-in which a sender and a recipient who already share a 32-byte channel key pay each other with
-one-byte memos. A memo costs less gas than a classical ERC-5564 announcement.
-No protocol change.
-**Spending stays ordinary secp256k1 ECDSA** -
-hence, the announcement layer is post-quantum, the spending is NOT.
+in which a sender pays a recipient with one-byte memos, using a 32-byte channel key the two
+already share. A memo costs less gas than a classical ERC-5564 announcement, and needs no
+protocol change. Only the announcement layer is post-quantum: spending is still ordinary
+secp256k1 ECDSA.
 
 schemeId 5 does not say how the key was established: any source that meets ERC-WWWW
-Section 2 will do. ERC-KKKK gives one, as an option of
+Section 2 can be used, including a key the two parties agreed in person. ERC-KKKK gives one
+source, as an option of
 [ERC-8441 (schemeId 3)](https://github.com/ethereum/ERCs/pull/2059): a recipient that takes it
 opens a channel from every schemeId 3 payment it receives. The announcement stays exactly
 ERC-8441's, and the channel key comes from the same hybrid ML-KEM-1024 and secp256k1 ECDH
@@ -20,17 +20,18 @@ ERC-8441's move from ML-KEM-768 to ML-KEM-1024 (see Compatibility with schemeId 
 
 | | |
 |---|---|
-| keys, registered once via ERC-6538 | ERC-8441's meta-address under schemeId 3, `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)` = **1 634 B**; under schemeId 5, the options = **1 B** (`0x01` channel, `0x02` blob) |
-| opening, once per channel | an ERC-8441 payment, unchanged: `epk ‖ ct` 1 601 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 602 B** |
-| the same payment in the blob form (if the recipient takes the blob option) | `epk ‖ versioned_hash ‖ index` 67 B in `ephemeralPubKey`, `view_tag` 1 B = **68 B**, with `ct` in an EIP-4844 blob |
-| memo, each later payment | empty `ephemeralPubKey`, `view_tag` 1 B in `metadata` = **1 B** |
-| announcement gas, Prague | schemeId 3 opening **88 170**, or **29 169** in the blob form plus its blob gas; schemeId 5 memo **26 961** |
-| first-time registration gas | schemeId 3 meta-address **1 240 259** (ERC-8441's own), schemeId 5 options **47 181** |
-| a whole payment (announce, fund, spend) | schemeId 3 opening **130 170**, schemeId 5 memo **68 961** |
+| keys, registered once via ERC-6538 | ERC-8441's meta-address under schemeId 3, `spending_pk(33) ‖ viewing_pk_ec(33) ‖ ek(1568)` = 1 634 B; under schemeId 5, the options = 1 B (`0x01` channel, `0x02` blob) |
+| opening, once per channel | an ERC-8441 payment, unchanged: `epk ‖ ct` 1 601 B in `ephemeralPubKey`, `view_tag` 1 B in `metadata` = 1 602 B |
+| the same payment in the blob form (if the recipient takes the blob option) | `epk ‖ versioned_hash ‖ index` 67 B in `ephemeralPubKey`, `view_tag` 1 B = 68 B, with `ct` in an EIP-4844 blob |
+| memo, each later payment | empty `ephemeralPubKey`, `view_tag` 1 B in `metadata` = 1 B |
+| announcement gas, Prague | schemeId 3 opening 88 170, or 29 169 in the blob form plus its blob gas; schemeId 5 memo 26 961 |
+| first-time registration gas | schemeId 3 meta-address 1 240 259 (ERC-8441's own), schemeId 5 options 47 181 |
+| a whole payment (announce, fund, spend) | schemeId 3 opening 130 170, schemeId 5 memo 68 961 |
 
 The all-nonzero classical baseline is 28 313 gas for a 34 B announcement, so an opening
-costs 3.11x a classical announcement, 1.03x in the blob form before its blob gas, and a memo 0.95x. In exchange, both sides keep a channel
-key and a counter per channel, and a channel has no forward secrecy.
+costs 3.11x a classical announcement, 1.03x in the blob form before its blob gas, and a memo
+0.95x. The cost is that both sides keep a channel key and a counter per channel, and a channel
+has no forward secrecy.
 
 A channel runs one way. Two parties who pay each other use a channel each way, with
 independent keys, from whatever source they use.
@@ -68,8 +69,8 @@ not reserved with the ERC-5564 authors.
 `crates/core`, `crates/ec`, `crates/kem`, `tools/vecprim.py`, the ACVP file, the pinned
 contract bytecode and three harness modules are shared with the schemeId 3 repository, so their
 comments cite ERC-8441's sections. `tools/shared_with_scheme3.json` records the schemeId 3 commit
-they match and a sha256 per file, and `tools/check_shared.py` checks them. Five of them --
-`crates/core/src/lib.rs`, the two `crates/kem` sources, `tools/vecprim.py` and the ACVP file --
+they match and a sha256 per file, and `tools/check_shared.py` checks them. Five of them
+(`crates/core/src/lib.rs`, the two `crates/kem` sources, `tools/vecprim.py` and the ACVP file)
 carry the move to ML-KEM-1024 ahead of the schemeId 3 tree, which is meant to take them
 unchanged; the manifest lists them as `ahead_of_scheme3`.
 `pqsa-channel` does not implement `StealthScheme`, which is stateless, and has its own API
@@ -79,6 +80,7 @@ the schemeId 3 tree is the ERC-8441 implementation.
 ## Tests
 
 Test with
+
 ```bash
 cargo test --workspace
 python3 tools/run_selftests.py
@@ -101,12 +103,11 @@ python3 harness/bench.py all --check
 
 The committed receipts were measured on Anvil from Foundry 1.5.1-stable (see `harness/README.md`).
 
-The fixtures are generated from `tools/vecprim.py` and `tools/gen_vectors.py`,
-which are **independent** from the reference implementation that they test:
-the payment secrets, the scanner's window, the options entry, the channel option, the replay
-rules, and the blob layout and recovery are implemented once in Python from the specification
-and once in Rust.
-For ML-KEM: the ciphertexts are of **NIST's own ACVP file**, vendored at `vectors/tier1/`.
+The fixtures are generated by `tools/vecprim.py` and `tools/gen_vectors.py`, which share no
+code with the Rust implementation they test: the payment secrets, the scanner's window, the
+options entry, the channel option, the replay rules, and the blob layout and recovery are
+implemented once in Python from the specification and once in Rust.
+The ML-KEM values come from NIST's ACVP file, vendored at `vectors/tier1/`.
 
 ## Compatibility with schemeId 3
 
@@ -118,7 +119,9 @@ For ML-KEM: the ciphertexts are of **NIST's own ACVP file**, vendored at `vector
   keys of its own: its registry slot holds ERC-KKKK's one-byte options, and a sender sends
   memos only if the channel bit is set, and uses the blob form only if the blob bit is
   (ERC-KKKK Section 2, V5-09). ERC-8441's own registration is untouched; a flag in it is the
-  alternative ERC-KKKK's Rationale names.
+  alternative ERC-KKKK's Rationale names. Once secp256k1 signatures can be forged, a sender
+  ignores options set by a later change to the entry, so a forged entry can only turn options
+  off (ERC-KKKK Section 2, item 7).
 - `ss_3`, ERC-8441's payment secret, and `k_pairwise` are the same combiner over the same six
   inputs under different domain separators (`pq-stealth/hybrid-payment/v1` and
   `pq-stealth/pairwise/v1`), so neither gives the other. Disclosing one payment's `ss_3` does not
@@ -138,8 +141,8 @@ The first draft of this repository (branch `claude/brave-faraday-hwdun7`) specif
 as a complete scheme with its own keys and its own first-contact announcement. A later draft
 (branch `claude/generic-pairwise-channel`) split it into six documents: a generic pairwise
 channel, key-source and usage profiles, encrypted notes, a reply stream, blob delivery and
-channel descriptors. This draft keeps three things -- schemeId 3 as first contact, blob delivery
-as an opt-in, and a channel from a key that already exists -- in two documents:
+channel descriptors. This draft keeps three of them, in two documents: schemeId 3 as first
+contact, blob delivery as an opt-in, and a channel from a key that already exists.
 
 | | first draft | six-document draft | here |
 |---|---|---|---|
@@ -152,8 +155,10 @@ as an opt-in, and a channel from a key that already exists -- in two documents:
 ## Differences from the reference channel draft
 
 The pairwise channel was first drafted, as schemeIds 4 and 5, in the PQ_SA_Reference
-repository (`ERC-WWWW-channel.md`). This repository specifies schemeId 5 only, and follows
-ERC-8441's conventions instead of that draft's:
+repository (`ERC-WWWW-channel.md`). Here schemeId 5 does not depend on how the key was
+established, so a channel opened by another first-contact scheme uses the same memos and needs
+no schemeId of its own; ERC-KKKK specifies only the opening by an ERC-8441 payment. This
+repository follows ERC-8441's conventions instead of that draft's:
 
 | | reference draft | here |
 |---|---|---|
@@ -202,6 +207,6 @@ the cheapest recovery once the blob is pruned, and the recipient should keep eac
 payment's `ct` or `ss_3`, since its seed no longer recovers them after that (ERC-KKKK Sections
 10 and 11).
 
-## Licence
+## License
 
 Apache-2.0 for the code (`LICENSE`), CC0 for the specification text (`LICENSE-CC0`) per EIP-1.
