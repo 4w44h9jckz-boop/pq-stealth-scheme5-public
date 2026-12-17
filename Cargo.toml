@@ -1,11 +1,10 @@
 # The reference implementation's workspace.
 #
 # Four crates -- `core`, `ec`, `kem`, `channel` -- and no others: the closure of what the
-# specifications in this tree (`spec/ERC-PPPP-*.md`, `spec/ERC-WWWW-*.md`, `spec/ERC-KKKK-*.md`)
-# describe. `core`, `ec` and `kem`
+# specifications in this tree (`spec/ERC-WWWW-*.md`, `spec/ERC-KKKK-*.md`) describe. `core`, `ec` and `kem`
 # are shared with the schemeId 3 tree (ERC-8441), checked by `tools/check_shared.py`; `core` and
-# `kem` carry the move to ML-KEM-1024 ahead of that tree. `channel` is the channel, schemeId 5
-# and the schemeId 3 key source.
+# `kem` carry the move to ML-KEM-1024 ahead of that tree. `channel` is schemeId 5's
+# channel and ERC-8441's two options.
 #
 # **Eleven direct external crates**, each with a concrete role. The five
 # cryptographic ones:
@@ -20,7 +19,6 @@
 #   * `sha3`      SHA3-256 for the channel-key combiner, and Keccak-256 for the address. Both live here,
 #                 and the difference between them is ONE PADDING BYTE -- which is why the drafts
 #                 name keccak256 and SHA3-256 separately and why a vector pins them apart.
-#   * `aes-gcm-siv` AES-256-GCM-SIV for ERC-NNNN's notes, under a key per note and a zero nonce.
 #
 # The others: `hkdf` (the wallet seed KDF), `getrandom` (an opening's CSPRNG),
 # `zeroize` (owned secret buffers), `secrecy` (redacted spending-key export), plus
@@ -86,10 +84,6 @@ hkdf = { version = "0.12", default-features = false }
 # The operating system's CSPRNG, for an opening's `esk` and ML-KEM's `m` (ERC-KKKK §5). Fallible,
 # so an RNG failure is an error rather than a panic.
 getrandom = { version = "0.4", default-features = false }
-# AES-256-GCM-SIV (RFC 8452) for ERC-NNNN's notes. Nonce-misuse resistant, so a repeated counter
-# shows only whether two notes are equal. The generator's own copy (`tools/gcmsiv.py`) is checked
-# against RFC 8452's vectors, and the conformance runner checks this crate against the same file.
-aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 hex = { version = "0.4", default-features = false, features = ["alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 

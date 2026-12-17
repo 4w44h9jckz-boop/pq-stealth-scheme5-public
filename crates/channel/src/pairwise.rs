@@ -1,17 +1,11 @@
-//! The pairwise core: what a channel needs whatever its payments are used for
-//! (`spec/ARCHITECTURE.md`, Section 3), specified by `spec/ERC-PPPP-pairwise-channels.md`. A
-//! bare section number in this module is that document's.
+//! A channel's counters and window, whatever established its key: ERC-WWWW Sections 3, 4, 5
+//! and 6 (`spec/ERC-WWWW-schemeid5.md`). A bare section number in this module is that
+//! document's.
 //!
-//! A key-source profile gives both parties a 32-byte channel key `k` ([`crate::scheme3`] is
-//! the one this crate implements). This module derives a stream's secrets from `k`
-//! ([`stream_secret`]), counts a sender's counters on a stream ([`Counter`]), and keeps a
-//! scanner's window on a stream ([`Window`]). It knows nothing about addresses, view tags or
-//! ERC-5564: a usage profile composes these pieces and supplies the test that decides a match.
-//! [`crate::sap`] is the usage profile for schemeId 5.
-//!
-//! A stream is one usage profile in one direction, named by its label (§4). This crate has
-//! four: SAP's payment and reply streams ([`crate::sap::Stream`]) and the two note streams
-//! ([`crate::notes::Direction`]).
+//! Both parties hold a 32-byte channel key `k`. This module derives the secret at a counter
+//! from `k` ([`counter_secret`]), counts a sender's counters ([`Counter`]), and keeps a scanner's
+//! window ([`Window`]). It knows nothing about addresses, view tags or ERC-5564: [`crate::sap`]
+//! composes these pieces and supplies the test that decides a match.
 
 use std::collections::BTreeSet;
 
@@ -19,16 +13,16 @@ use pqsa_core::{Bytes32, Error};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// Width of a counter in [`stream_secret`]. A counter is never published. §4.
+/// Width of a counter in [`counter_secret`]. A counter is never published. §3.
 /// `u128::to_be_bytes` is exactly this encoding.
 pub const COUNTER_BYTES: usize = 16;
 const _: () = assert!(COUNTER_BYTES == core::mem::size_of::<u128>());
 
-/// A stream's first counter. Counter 0 is never derived: in SAP's forward stream it is the slot
-/// of the payment that opened the channel, which belongs to the key source (§4).
+/// A channel's first counter. Counter 0 is never derived: it is the slot of a payment that
+/// established the channel, if one did (§3).
 pub const FIRST_COUNTER: u128 = 1;
 
-/// §6's `SCAN_LOOKAHEAD`: how far above the highest matched counter a scanner tries, and how
+/// §5's `SCAN_LOOKAHEAD`: how far above the highest matched counter a scanner tries, and how
 /// far below it it still accepts a message that arrived out of order.
 pub const SCAN_LOOKAHEAD: usize = 20;
 
@@ -37,25 +31,21 @@ pub const SCAN_LOOKAHEAD: usize = 20;
 /// demanding a huge allocation before any policy sees it.
 pub const SCAN_LOOKAHEAD_MAX: usize = 1 << 16;
 
-/// Role tag for persisted SENDER state. §7. The low nibble of a sender's record's first
-/// byte. The high nibble names the stream: `0x0_` SAP's payment stream, `0x1_` its reply
-/// stream, `0x2_` the forward note stream, `0x3_` the reply note stream. A payment-stream
-/// record therefore starts with `0x01` or `0x02`, as it did before the other streams existed.
+/// Role tag for persisted SENDER state: the first byte of a sender's record. §6.
 pub const ROLE_SENDER: u8 = 0x01;
-/// Role tag for persisted SCANNER state. §7. The low nibble of a scanner's record's first
-/// byte; the high nibble names the stream, as for [`ROLE_SENDER`].
+/// Role tag for persisted SCANNER state: the first byte of a scanner's record. §6.
 pub const ROLE_SCANNER: u8 = 0x02;
 
 /// Bytes of [`Window::to_bytes`] before its bitmap: `high(16) ‖ lookahead(4)`.
 pub const WINDOW_HEADER_BYTES: usize = COUNTER_BYTES + 4;
 
-/// `SHA256(label ‖ k ‖ u128be(counter))`: the secret of the stream `label` at `counter`.
-/// §4 is this function under SAP's label.
+/// `SHA256(label ‖ k ‖ u128be(counter))`: the secret under `label` at `counter`. §3 is this
+/// function under [`crate::sap::DS_PAYMENT`].
 ///
-/// Labels of different streams must differ. `k` and the counter have fixed lengths, so
-/// distinct labels give distinct hash inputs without a length prefix.
+/// `k` and the counter have fixed lengths, so distinct labels give distinct hash inputs
+/// without a length prefix.
 #[must_use]
-pub fn stream_secret(label: &[u8], k: &Bytes32, counter: u128) -> Zeroizing<Bytes32> {
+pub fn counter_secret(label: &[u8], k: &Bytes32, counter: u128) -> Zeroizing<Bytes32> {
     let mut h = Sha256::new();
     h.update(label);
     h.update(k);
@@ -67,14 +57,13 @@ pub fn stream_secret(label: &[u8], k: &Bytes32, counter: u128) -> Zeroizing<Byte
 }
 
 // ------------------------------------------------------------------------------------------
-// Sender, §5
+// Sender, §4
 // ------------------------------------------------------------------------------------------
 
-/// A sender's next unused counter on one stream. §5.
+/// A sender's next unused counter on one channel. §4.
 ///
 /// Counters are handed out once each, in increasing order, from [`FIRST_COUNTER`]. Persist the
-/// counter before announcing the message that uses it: what a repeated counter costs depends
-/// on the usage profile, and under SAP it is fatal.
+/// counter before announcing the memo that uses it: a repeated counter repeats an address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Counter {
     next: u128,
@@ -89,7 +78,7 @@ impl Default for Counter {
 }
 
 impl Counter {
-    /// A stream just opened: the next counter is [`FIRST_COUNTER`].
+    /// A channel just opened: the next counter is [`FIRST_COUNTER`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -99,7 +88,7 @@ impl Counter {
     ///
     /// # Errors
     ///
-    /// [`Error::CounterExhausted`] if the counter would reach 2¹²⁸ − 1, which §5 forbids so
+    /// [`Error::CounterExhausted`] if the counter would reach 2¹²⁸ − 1, which §4 forbids so
     /// that the next counter still fits in 16 bytes. Nothing changes.
     pub fn take(&mut self) -> Result<u128, Error> {
         let counter = self.next;
@@ -137,19 +126,19 @@ impl Counter {
 }
 
 // ------------------------------------------------------------------------------------------
-// Scanner, §6
+// Scanner, §5
 // ------------------------------------------------------------------------------------------
 
-/// A scanner's window on one stream. §6.
+/// A scanner's window on one channel. §5.
 ///
 /// It keeps the highest matched counter `high` (0 when opened) and the counters it has matched
 /// in `(high − L, high]`, where `L` is its lookahead. Counter 0 counts as matched, since it is
 /// never derived. The candidates are every counter `c ≥ 1` with `high − L < c ≤ high + L` that
-/// is not matched: above `high` for the sender's next messages, below it for a message
+/// is not matched: above `high` for the sender's next memos, below it for a memo
 /// included out of order.
 ///
-/// The window does not decide a match. The usage profile tries [`Self::candidates`] with its
-/// own test and reports a hit with [`Self::commit`].
+/// The window does not decide a match. [`crate::sap`] tries [`Self::candidates`] with its own
+/// test and reports a hit with [`Self::commit`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     high: u128,
@@ -158,7 +147,7 @@ pub struct Window {
 }
 
 impl Window {
-    /// The window of a stream just opened: `high = 0`, and counter 0 matched. §6, §7.
+    /// The window of a channel just opened: `high = 0`, and counter 0 matched. §5, §6.
     ///
     /// # Errors
     ///
@@ -192,7 +181,7 @@ impl Window {
     }
 
     /// The counters to try, in increasing order. The top is capped at 2¹²⁸ − 2, the highest
-    /// counter a sender can use (§5).
+    /// counter a sender can use (§4).
     pub fn candidates(&self) -> impl Iterator<Item = u128> + '_ {
         let top = self
             .high
@@ -202,8 +191,8 @@ impl Window {
     }
 
     /// Record a match at `counter` and move the window: `high` becomes `counter` if it is
-    /// greater. Call it only for a counter [`Self::candidates`] gave and the usage profile's
-    /// test accepted.
+    /// greater. Call it only for a counter [`Self::candidates`] gave and the match test
+    /// accepted.
     pub fn commit(&mut self, counter: u128) {
         self.matched.insert(counter);
         if counter > self.high {
@@ -212,7 +201,7 @@ impl Window {
         self.trim();
     }
 
-    /// The highest matched counter. 0 until a message matches.
+    /// The highest matched counter. 0 until a memo matches.
     #[must_use]
     pub fn highest(&self) -> u128 {
         self.high
@@ -295,20 +284,26 @@ impl Window {
 
 #[cfg(test)]
 mod tests {
-    //! The core on its own, with no usage profile: a match is whatever the test says it is.
+    //! The counters and the window on their own: a match is whatever the test says it is.
 
     use super::*;
 
     #[test]
     fn distinct_labels_give_distinct_secrets() {
         let k = [7u8; 32];
-        let a = stream_secret(b"pq-stealth/pairwise-payment/v1", &k, 1);
+        let a = counter_secret(b"pq-stealth/pairwise-payment/v1", &k, 1);
         assert_ne!(
             *a,
-            *stream_secret(b"pq-stealth/pairwise-payment-reply/v1", &k, 1)
+            *counter_secret(b"pq-stealth/pairwise-payment/v2", &k, 1)
         );
-        assert_ne!(*a, *stream_secret(b"pq-stealth/pairwise-payment/v1", &k, 2));
-        assert_eq!(*a, *stream_secret(b"pq-stealth/pairwise-payment/v1", &k, 1));
+        assert_ne!(
+            *a,
+            *counter_secret(b"pq-stealth/pairwise-payment/v1", &k, 2)
+        );
+        assert_eq!(
+            *a,
+            *counter_secret(b"pq-stealth/pairwise-payment/v1", &k, 1)
+        );
     }
 
     #[test]
@@ -327,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_moves_with_whatever_the_profile_accepts() {
+    fn the_window_moves_with_whatever_the_test_accepts() {
         let l = 4usize;
         let mut w = Window::opened(l).unwrap();
         assert_eq!(w.candidates().collect::<Vec<_>>(), [1, 2, 3, 4]);

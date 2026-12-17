@@ -1,13 +1,12 @@
-//! Blob delivery for ERC-8441 payments: an opening's ciphertext in an EIP-4844 blob.
+//! The blob option for ERC-8441 payments: an opening's ciphertext in an EIP-4844 blob.
 //!
-//! Specified by `spec/ERC-BBBB-erc8441-blob-delivery.md`. A bare section number in this module
-//! is that document's.
+//! Specified by `spec/ERC-KKKK-erc8441-options.md`, Sections 7 to 11. A bare section number in
+//! this module is that document's.
 //!
-//! In `spec/ARCHITECTURE.md`'s terms this is a delivery mechanism (D) for the ERC-8441 key
-//! source, [`crate::scheme3`]. It moves a schemeId 3 payment's ML-KEM ciphertext out of the
-//! announcement and into a blob, and changes nothing else: the payment's secret, its address,
-//! its view tag and the channel it opens are those of the calldata form. A blob-form
-//! announcement names the blob and where in it the ciphertext starts.
+//! It moves a schemeId 3 payment's ML-KEM ciphertext out of the announcement and into a blob,
+//! and changes nothing else: the payment's secret, its address, its view tag and the channel it
+//! opens are those of the calldata form ([`crate::scheme3`]). A blob-form announcement names
+//! the blob and where in it the ciphertext starts.
 //!
 //! ```text
 //! calldata form : announce(3, address(ss_3), epk || ct,                      view_tag(ss_3))  1601 B
@@ -16,14 +15,14 @@
 //! ```
 //!
 //! The view tag needs `ct`, so a scanner reads the blob of every blob-form announcement it
-//! scans ([`admit`], §6). An announcement whose blob it cannot obtain, because the blob was
+//! scans ([`admit`], §10). An announcement whose blob it cannot obtain, because the blob was
 //! pruned or not served, it holds in [`UnresolvedOpenings`] and reports nothing for, until the
 //! ciphertext reaches it another way: delivered by anyone ([`admit_delivered`]), in a blob
 //! verified against the versioned hash ([`admit_verified_blob`]), or announced again in the
-//! calldata form (§7).
+//! calldata form (§11).
 //!
-//! A sender uses the blob form only for a recipient whose ERC-DDDD descriptor lists it (§8):
-//! [`crate::descriptor::Descriptor::delivers`] with [`crate::descriptor::Mechanism::BLOB`].
+//! A sender uses the blob form only for a recipient whose schemeId 5 entry opts into it (§2):
+//! [`scheme3::Options::read`] with [`scheme3::Options::blob`] set.
 //!
 //! The KZG commitment a versioned hash is made from needs EIP-4844's trusted setup and is a
 //! KZG library's to compute. So is checking a blob against its versioned hash: a blob a
@@ -84,23 +83,23 @@ pub const BYTES_PER_FIELD_ELEMENT: usize = 32;
 pub const BYTES_PER_BLOB: usize = FIELD_ELEMENTS_PER_BLOB * BYTES_PER_FIELD_ELEMENT;
 
 /// Bytes of a ciphertext each field element carries: bytes 1 to 31. Byte 0 is zero, so every
-/// field element is below the modulus. §3.
+/// field element is below the modulus. §7.
 pub const PAYLOAD_BYTES_PER_FIELD_ELEMENT: usize = BYTES_PER_FIELD_ELEMENT - 1;
 
-/// Field elements one ciphertext spans: ⌈1 568 / 31⌉ = 51, the last with 13 bytes unused. §3.
+/// Field elements one ciphertext spans: ⌈1 568 / 31⌉ = 51, the last with 13 bytes unused. §7.
 pub const FIELD_ELEMENTS_PER_CT: usize =
     MlKem1024::CT_BYTES.div_ceil(PAYLOAD_BYTES_PER_FIELD_ELEMENT);
 
-/// The highest field element a ciphertext can start at, 4 045. §3.
+/// The highest field element a ciphertext can start at, 4 045. §7.
 pub const MAX_INDEX: u16 = (FIELD_ELEMENTS_PER_BLOB - FIELD_ELEMENTS_PER_CT) as u16;
 
 /// Ciphertexts one blob holds, side by side: 80.
 pub const CTS_PER_BLOB: usize = FIELD_ELEMENTS_PER_BLOB / FIELD_ELEMENTS_PER_CT;
 
-/// EIP-4844's `VERSIONED_HASH_VERSION_KZG`, the only version this form accepts. §4.
+/// EIP-4844's `VERSIONED_HASH_VERSION_KZG`, the only version this form accepts. §8.
 pub const VERSIONED_HASH_VERSION_KZG: u8 = 0x01;
 
-/// A blob-form `ephemeralPubKey`: `epk(33) ‖ versioned_hash(32) ‖ u16be(index)`. §4.
+/// A blob-form `ephemeralPubKey`: `epk(33) ‖ versioned_hash(32) ‖ u16be(index)`. §8.
 pub const EPHEMERAL_PUB_KEY_BYTES: usize = 33 + 32 + 2;
 
 /// An EIP-4844 versioned hash: the version byte, then 31 bytes of the commitment's SHA-256.
@@ -115,11 +114,11 @@ pub fn versioned_hash(kzg_commitment: &[u8; 48]) -> VersionedHash {
 }
 
 // ------------------------------------------------------------------------------------------
-// The layout, §3
+// The layout, §7
 // ------------------------------------------------------------------------------------------
 
 /// Write `ct` into `blob` from field element `index`: 31 bytes into bytes 1 to 31 of each
-/// field element, byte 0 zero, and the 13 bytes after `ct` in the last one zero. §3.
+/// field element, byte 0 zero, and the 13 bytes after `ct` in the last one zero. §7.
 ///
 /// The sender's side. Field elements outside the 51 it writes are left as they are, so one blob
 /// can carry several ciphertexts, or other data.
@@ -146,7 +145,7 @@ pub fn place(blob: &mut [u8], index: u16, ct: &[u8]) -> Result<(), Error> {
 
 /// Read the ciphertext that starts at field element `index`: bytes 1 to 31 of field elements
 /// `index` to `index + 50`, concatenated, then the first 1 568 bytes. Byte 0 of each field
-/// element and the bytes after the ciphertext are ignored. §3.
+/// element and the bytes after the ciphertext are ignored. §7.
 ///
 /// [`None`] if `blob` is not [`BYTES_PER_BLOB`] bytes or `index` is above [`MAX_INDEX`].
 #[must_use]
@@ -165,11 +164,11 @@ pub fn ct_at(blob: &[u8], index: u16) -> Option<Vec<u8>> {
 }
 
 // ------------------------------------------------------------------------------------------
-// The blob form, §4 and §5
+// The blob form, §8 and §9
 // ------------------------------------------------------------------------------------------
 
 /// A schemeId 3 announcement in the blob form: the calldata form's fields, with `ct` replaced
-/// by the blob it is in and where. §4.
+/// by the blob it is in and where. §8.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Announcement {
     /// The sender's ephemeral point, as in the calldata form.
@@ -188,7 +187,7 @@ pub struct Announcement {
 
 impl Announcement {
     /// The blob form of `opening`, whose `ct` the sender places at `index` ([`place`]) in the
-    /// blob whose versioned hash is `versioned_hash`. §5.
+    /// blob whose versioned hash is `versioned_hash`. §9.
     ///
     /// # Errors
     ///
@@ -209,7 +208,7 @@ impl Announcement {
 
     /// `(stealthAddress, ephemeralPubKey, metadata)` for `announce(3, …)`: the 67-byte
     /// `epk ‖ versioned_hash ‖ u16be(index)`, then the view tag. ERC-5564's token metadata, if
-    /// any, is the caller's to append. §4.
+    /// any, is the caller's to append. §8.
     #[must_use]
     pub fn to_bytes(&self) -> ([u8; 20], Vec<u8>, Vec<u8>) {
         (
@@ -225,7 +224,7 @@ impl Announcement {
     }
 
     /// Parse a schemeId 3 announcement's fields as the blob form. [`None`] for every shape that
-    /// is not one (§9): `metadata` empty, an `ephemeralPubKey` of other than 67 bytes, an `epk`
+    /// is not one (§12): `metadata` empty, an `ephemeralPubKey` of other than 67 bytes, an `epk`
     /// that is not a valid compressed point, a versioned hash of another version, or an index
     /// above [`MAX_INDEX`]. Bytes after `metadata[0]` are ignored.
     #[must_use]
@@ -268,15 +267,15 @@ impl Announcement {
         Self::from_bytes(stealth_address, ephemeral_pub_key, metadata)
     }
 
-    /// The calldata form of this payment, with `ct` in place. Authenticating it is ERC-KKKK's
-    /// §6; this only fills in the field. [`None`] if `ct` is not 1 568 bytes.
+    /// The calldata form of this payment, with `ct` in place. Authenticating it is
+    /// §6's; this only fills in the field. [`None`] if `ct` is not 1 568 bytes.
     #[must_use]
     pub fn with_ct(&self, ct: &[u8]) -> Option<Opening> {
         Opening::new(self.epk, ct.to_vec(), self.view_tag, self.stealth_address).ok()
     }
 
     /// The calldata form of this payment, with `ct` read from `blob` at [`Self::index`]. The
-    /// caller supplies the blob whose versioned hash this announcement names. §6.
+    /// caller supplies the blob whose versioned hash this announcement names. §10.
     #[must_use]
     pub fn opening_in(&self, blob: &[u8]) -> Option<Opening> {
         self.with_ct(&ct_at(blob, self.index)?)
@@ -284,26 +283,26 @@ impl Announcement {
 }
 
 // ------------------------------------------------------------------------------------------
-// The scanner, §6 and §7
+// The scanner, §10 and §11
 // ------------------------------------------------------------------------------------------
 
-/// What a scanner obtained for a blob-form announcement's versioned hash. §6.
+/// What a scanner obtained for a blob-form announcement's versioned hash. §10.
 #[derive(Debug, Clone, Copy)]
 pub enum BlobLookup<'a> {
     /// The blob: served by a consensus client for the announcement's block, or obtained
     /// elsewhere and checked against the versioned hash.
     Read(&'a [u8]),
     /// The scanner has the announcement's block's blobs, and none has this versioned hash.
-    /// The announcement breaks §5's rule, and is a skip.
+    /// The announcement breaks §9's rule, and is a skip.
     NotInBlock,
     /// The scanner cannot obtain the blob: pruned, or not served.
     Unavailable,
 }
 
-/// Scan a blob-form announcement published in `block` (§6). With its blob read, the payment is
+/// Scan a blob-form announcement published in `block` (§10). With its blob read, the payment is
 /// matched as the calldata form's is ([`scheme3::admit`]); with no blob of its versioned hash
 /// in its block, it is a skip; with its blob unobtainable, it is held in `unresolved` and
-/// nothing is reported (§7).
+/// nothing is reported (§11).
 ///
 /// Returns the payment as the channel's counter 0, once, as [`scheme3::admit`] does.
 pub fn admit(
@@ -325,11 +324,11 @@ pub fn admit(
 }
 
 /// `epk ‖ ct` delivered for a held announcement, by anyone and by any mechanism, including a
-/// calldata-form announcement of the same payment (§7). On the first held announcement it
+/// calldata-form announcement of the same payment (§11). On the first held announcement it
 /// authenticates against, that announcement is resolved and its channel opened in `book`.
 ///
 /// Returns the payment once, with the block the announcement was published in: the scanner
-/// rescans the channel's messages from there (ERC-PPPP §7). [`None`] if the data authenticates
+/// rescans the channel's messages from there (ERC-WWWW §6). [`None`] if the data authenticates
 /// against nothing held, which changes nothing, or if `book` already holds the channel, which
 /// resolves the announcement and reports nothing again.
 pub fn admit_delivered(
@@ -344,7 +343,7 @@ pub fn admit_delivered(
 }
 
 /// A blob the caller has checked against `versioned_hash`, for example one fetched from an
-/// archive (§7). It decides every held announcement that names it: each is resolved, matched
+/// archive (§11). It decides every held announcement that names it: each is resolved, matched
 /// or not, and the matched ones open their channels in `book`.
 ///
 /// Returns each payment once, with its block, as [`admit_delivered`] does.
@@ -368,7 +367,7 @@ pub fn admit_verified_blob(
 }
 
 /// A blob-form announcement the scanner could not read the blob of, and where it was
-/// published. §7.
+/// published. §11.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unresolved {
     /// The block the announcement was published in. A late match rescans from here.
@@ -377,7 +376,7 @@ pub struct Unresolved {
     pub announcement: Announcement,
 }
 
-/// The blob-form announcements a scanner holds unresolved. §7.
+/// The blob-form announcements a scanner holds unresolved. §11.
 ///
 /// Each was scanned while its blob could not be obtained, so the scanner cannot tell whether
 /// it is a payment to the recipient: nothing is reported for it, and no channel opened, until
@@ -404,9 +403,9 @@ impl UnresolvedOpenings {
     /// Try delivered `epk ‖ ct` against each held announcement with the same `epk`, in the
     /// order held. The first for which `authenticate` returns a match is removed and returned
     /// with it. Data that authenticates against none changes nothing: it may have been wrong,
-    /// or meant for another announcement. §7.
+    /// or meant for another announcement. §11.
     ///
-    /// `authenticate` is ERC-KKKK §6's match without the book, [`scheme3::authenticate`] for a
+    /// `authenticate` is §6's match without the book, [`scheme3::authenticate`] for a
     /// scanner. Opening the channel is the caller's, as [`admit_delivered`] does.
     pub fn deliver(
         &mut self,
@@ -429,7 +428,7 @@ impl UnresolvedOpenings {
 
     /// Decide every held announcement that names `versioned_hash`, from `blob`, which the
     /// caller has checked against that hash. Each is removed, matched or not; the matches are
-    /// returned, in the order held. §7.
+    /// returned, in the order held. §11.
     pub fn decide(
         &mut self,
         versioned_hash: &VersionedHash,

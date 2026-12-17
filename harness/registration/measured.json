@@ -7,8 +7,8 @@
     "contract_code_sha256": "aacd1016938b107361de63f20c358350de9f78fa6033b7727853f0229c94b82f"
   },
   "fixture": {
-    "name": "scheme5-demo-v3",
-    "sha256": "b86db46e000548fc201a3a9f89eacfa321a4f00061423ab6adbdd3e4cdd3704a"
+    "name": "scheme5-demo-v4",
+    "sha256": "603da11f585acce64cc6b799ee62237f59360a85b733562c02b4b1564ab8b9cc"
   },
   "results": [
     {
@@ -48,32 +48,6 @@
         "calldata_bytes": 132,
         "zero_bytes": 124,
         "gas_used": 47181
-      }
-    },
-    {
-      "name": "scheme5_descriptor_entry",
-      "scheme_id": 5,
-      "kind": "real_sample",
-      "meta_address_bytes": 34,
-      "payload_zero_bytes": 1,
-      "upper_bound_gas": 92351,
-      "transaction": {
-        "calldata_bytes": 164,
-        "zero_bytes": 124,
-        "gas_used": 92339
-      }
-    },
-    {
-      "name": "scheme5_descriptor_entry_uri",
-      "scheme_id": 5,
-      "kind": "real_sample_plus_uri",
-      "meta_address_bytes": 100,
-      "payload_zero_bytes": 1,
-      "upper_bound_gas": 138293,
-      "transaction": {
-        "calldata_bytes": 228,
-        "zero_bytes": 122,
-        "gas_used": 138281
       }
     }
   ]

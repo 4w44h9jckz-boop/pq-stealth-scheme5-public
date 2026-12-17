@@ -38,7 +38,7 @@
         "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
         "spending_pk": "03baf7689c0a3558fb604589036a8d1e4b685d909f6e0e2c6018a14049ae64ec26",
         "SCAN_LOOKAHEAD": 20,
-        "state": "V5-12's channel just opened: h = 0, and counter 0 counts as matched, since it belongs to the opening",
+        "state": "V5-12's channel just opened: h = 0, and counter 0 counts as matched, since memos start at counter 1",
         "memos_in_order": [
           {
             "stealthAddress": "69bb42e6a40f5dd3d8321e1e1fca531adb10cf5a",

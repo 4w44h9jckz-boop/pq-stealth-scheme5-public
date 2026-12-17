@@ -37,7 +37,7 @@
           "metadata": "8d"
         },
         "counter_on_the_wire": "c800000000000000000000000000000001",
-        "note": "starting memos at counter 0, which no scanner tries: the payment that opened the channel belongs to its base scheme, and counter 0 is never a memo. Or publishing the counter, which tells every observer each payment's index and a channel's age"
+        "note": "starting memos at counter 0, which no scanner tries: a key that came from a payment already has that payment, and counter 0 is never a memo. Or publishing the counter, which tells every observer each payment's index and a channel's age"
       }
     },
     "V5-03": {
@@ -119,7 +119,7 @@
         "outcome": "a memo if ephemeralPubKey is empty and metadata is not; a skip otherwise"
       },
       "wrong": {
-        "note": "raising, or propagating a library exception: anyone can call announce() with any bytes. Or reading a 1601-byte ephemeralPubKey under schemeId 5 as an opening: an opening is a payment under its base scheme and carries that scheme's schemeId"
+        "note": "raising, or propagating a library exception: anyone can call announce() with any bytes. Or reading a 1601-byte ephemeralPubKey under schemeId 5 as an opening: an ERC-8441 opening is a schemeId 3 payment and carries schemeId 3"
       }
     },
     "V5-06": {
@@ -161,184 +161,6 @@
       },
       "wrong": {
         "note": "matching memos on the one-byte view tag, which a memo for someone else carries with probability 1/256 per counter tried: a scanner with 100 channels and a window of 40 counters would match most foreign memos"
-      }
-    },
-    "V5-09": {
-      "claim": "the schemeId 5 registry entry is a non-empty, strictly increasing list of one-byte base schemeIds, none of them 0 or 5, and a sender sends memos on a channel only if the entry lists the channel's base scheme",
-      "given": {
-        "entries": {
-          "only_3": "03",
-          "1_and_3": "0103",
-          "only_1": "01",
-          "empty": "",
-          "zero": "00",
-          "repeated": "0303",
-          "decreasing": "0301",
-          "lists_5": "0305"
-        },
-        "base_scheme": 3,
-        "channel_is": "opened by a schemeId 3 payment (ERC-KKKK)"
-      },
-      "expect": {
-        "well_formed": {
-          "only_3": true,
-          "1_and_3": true,
-          "only_1": true,
-          "empty": false,
-          "zero": false,
-          "repeated": false,
-          "decreasing": false,
-          "lists_5": false
-        },
-        "memos": {
-          "only_3": true,
-          "1_and_3": true,
-          "only_1": false,
-          "empty": false,
-          "zero": false,
-          "repeated": false,
-          "decreasing": false,
-          "lists_5": false
-        }
-      },
-      "wrong": {
-        "note": "sending memos to a recipient whose entry does not list the base scheme, whose scanner need not have opened the channel, so the memos are lost; or reading a malformed entry leniently -- sorting it, dropping the repeat -- which two wallets would then read differently. An empty entry is ERC-6538's unregistered"
-      }
-    },
-    "V5-17": {
-      "claim": "a reply memo is a memo on the stream \"pq-stealth/pairwise-payment-reply/v1\" paying the initiator's reply_pk, and its stealth key is (reply_sk + H(ss_i)) mod n",
-      "given": {
-        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
-        "reply_sk": "6161616161616161616161616161616161616161616161616161616161616161",
-        "reply_pk": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-        "inputs_are": "V5-12's channel key, and a reply key the initiator sent in ERC-NNNN VN-03's note",
-        "counters": [
-          1,
-          2,
-          3
-        ]
-      },
-      "expect": {
-        "memos": [
-          {
-            "counter": 1,
-            "ss": "5d94f5d554daa3ceb8e442caa19682d3b39666596e7f4d31bc733b133f452f53",
-            "stealthAddress": "7223a42b4813b5c00d39fe414d6b7381c7937450",
-            "ephemeralPubKey": "",
-            "metadata": "d1"
-          },
-          {
-            "counter": 2,
-            "ss": "59fed5360f73400be5d570186090b462b01f82cb6a494babd2670c64ee46b48a",
-            "stealthAddress": "7b7f92edac77827088f16b446188f59d8bd22518",
-            "ephemeralPubKey": "",
-            "metadata": "d3"
-          },
-          {
-            "counter": 3,
-            "ss": "ccc0ba4efeb829f119fb927cd40127cd641dba53ffb04377293cd0cdac1237fb",
-            "stealthAddress": "ec153f5b814f269af11f5332567303d1b646d2ba",
-            "ephemeralPubKey": "",
-            "metadata": "b2"
-          }
-        ],
-        "stealth_sk_at_counter_1": "bbb1908d716d232f642e3bfaf27320f8e66c5edb1e45c6c3bff0446ceeff566d"
-      },
-      "wrong": {
-        "payment_label_address_at_counter_1": "119c7c66790f26a93b4b98ab0109213b1c91753a",
-        "responders_key_address_at_counter_1": "ed2ab88f9be9afae67a5f3befc37c0e1161b55ab",
-        "note": "each is an address the initiator's reply window never derives: the payment stream's label, which also gives the reply memo at counter i the forward memo's secret; or the responder's own spending_pk, which pays the responder"
-      }
-    },
-    "V5-18": {
-      "claim": "the payment and reply streams are separate: the initiator's reply window matches reply memos only, and the responder's payment window payment memos only",
-      "given": {
-        "k_pairwise": "d8e180fff65cb2c76e9d0c63b542927e53623ed101b479c3d25f5a2e9e171de0",
-        "spending_pk": "03baf7689c0a3558fb604589036a8d1e4b685d909f6e0e2c6018a14049ae64ec26",
-        "reply_pk": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-        "SCAN_LOOKAHEAD": 20,
-        "state": "both windows just opened, h = 0",
-        "memos_in_order": [
-          {
-            "name": "reply_memo_at_counter_1",
-            "stealthAddress": "7223a42b4813b5c00d39fe414d6b7381c7937450",
-            "metadata": "d1"
-          },
-          {
-            "name": "payment_memo_at_counter_1",
-            "stealthAddress": "d8da099cb0113f356e21b639892353e944d5173a",
-            "metadata": "c8"
-          },
-          {
-            "name": "reply_pk_under_the_payment_label",
-            "stealthAddress": "119c7c66790f26a93b4b98ab0109213b1c91753a",
-            "metadata": "c8"
-          }
-        ]
-      },
-      "expect": {
-        "initiator_reply_window": {
-          "reply_memo_at_counter_1": "match at counter 1",
-          "payment_memo_at_counter_1": "skip",
-          "reply_pk_under_the_payment_label": "skip"
-        },
-        "responder_payment_window": {
-          "reply_memo_at_counter_1": "skip",
-          "payment_memo_at_counter_1": "match at counter 1",
-          "reply_pk_under_the_payment_label": "skip"
-        }
-      },
-      "wrong": {
-        "note": "one label for both directions, which gives a payment and a reply memo at the same counter one secret (ERC-PPPP Section 4); or the initiator scanning its reply key under the payment label, which finds no conforming reply memo"
-      }
-    },
-    "V5-19": {
-      "claim": "a responder sends reply memos only once it has matched a reply-key note, and never on a channel whose reply-key notes carried different keys",
-      "given": {
-        "key_A": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-        "key_A_is": "V5-17's reply_pk",
-        "key_B": "03cb144659ef300200912762786a173663150592d78f4408390c47e9956d9a6c31",
-        "key_B_sk": "6262626262626262626262626262626262626262626262626262626262626262",
-        "reply_keys_matched_in_order": {
-          "none": [],
-          "one": [
-            "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02"
-          ],
-          "repeated": [
-            "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-            "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02"
-          ],
-          "conflicting": [
-            "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-            "03cb144659ef300200912762786a173663150592d78f4408390c47e9956d9a6c31"
-          ],
-          "conflict_then_the_first_again": [
-            "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-            "03cb144659ef300200912762786a173663150592d78f4408390c47e9956d9a6c31",
-            "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02"
-          ]
-        }
-      },
-      "expect": {
-        "reply_memos_pay": {
-          "none": null,
-          "one": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-          "repeated": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-          "conflicting": null,
-          "conflict_then_the_first_again": null
-        },
-        "null_means": "no reply memo may be sent on the channel"
-      },
-      "wrong": {
-        "latest_key_wins": {
-          "conflicting": "03cb144659ef300200912762786a173663150592d78f4408390c47e9956d9a6c31",
-          "conflict_then_the_first_again": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02"
-        },
-        "first_key_wins": {
-          "conflicting": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02",
-          "conflict_then_the_first_again": "02e5a018b3a2e155316109d9cdc5eab739759c0e07e0c00bf9fccb8237fe4d7f02"
-        },
-        "note": "following the latest key lets anyone else who holds the channel key, such as a holder of the responder's tracking key under ERC-KKKK, redirect the replies; keeping the first key ignores the evidence that the channel key is no longer the two parties' alone"
       }
     }
   }

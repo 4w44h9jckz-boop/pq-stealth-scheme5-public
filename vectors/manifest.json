@@ -12,11 +12,6 @@
       "sha256_of_upstream_file": "42d4cf0816c9998fd43259ffd28773944be096a94dff2140346fa3f6de75f055",
       "bytes": 1466549,
       "fetched": "2026-12-14"
-    },
-    "RFC-8452-AEAD_AES_256_GCM_SIV": {
-      "what": "RFC 8452, AES-GCM-SIV: Nonce Misuse-Resistant Authenticated Encryption, Appendix C.2 (AEAD_AES_256_GCM_SIV) and C.3 (counter wrap tests, AEAD_AES_256_GCM_SIV)",
-      "url": "https://www.rfc-editor.org/rfc/rfc8452.txt",
-      "sha256_of_source_text": "ca48ec466b401ce5d68d6d1628127a1800adcc16f2573646aaa3d7df284d3c17"
     }
   },
   "files": {
@@ -27,34 +22,24 @@
       "rows_withdrawn_or_reserved": 1
     },
     "section-2.json": {
-      "sha256": "e1852ed2a0ef143cf516cd5512b3dadec19a8ba014801b6d927674b59c9e5399",
-      "rows_in_plan": 10,
-      "rows_present": 10
+      "sha256": "c5e60c1e1efb0c9a8f7f98e61831a9727d2f9a2cdc52239ccf2ad38980fee9fc",
+      "rows_in_plan": 6,
+      "rows_present": 6
     },
     "section-3.json": {
-      "sha256": "a7d705a878ba9a393f021ee4660b5a670862d251960f186b85734f2d184ec806",
+      "sha256": "d41ca44a7b671f659da15f801c6b49f5c1a984c848a7dd6b08aa3102a456e9fd",
       "rows_in_plan": 2,
       "rows_present": 2
     },
     "section-4.json": {
-      "sha256": "75474fa5b0f84c087ba8aed1f9c4bf5eb5fe96b95bd033ae306dc3e1ffb4b961",
-      "rows_in_plan": 10,
-      "rows_present": 10
+      "sha256": "31bbe15682c2aa98f1d93fc6d6f55ab73fd2827ec363575ea077392182217746",
+      "rows_in_plan": 11,
+      "rows_present": 11
     },
     "section-5.json": {
-      "sha256": "d9bd264fd5e328a200d4ebd439a0548352683485b4166f94d424ce57960cc13e",
-      "rows_in_plan": 7,
-      "rows_present": 7
-    },
-    "section-6.json": {
-      "sha256": "2adbc1d3c71049d81fd154201a076eedfb3b86c78a0e86394f2f4b349aa52c07",
+      "sha256": "ff573fc0262c3e77a754c338f633d5738bee316cce707b1dd6e62d634e9b97c9",
       "rows_in_plan": 5,
       "rows_present": 5
-    },
-    "section-7.json": {
-      "sha256": "0c5b36c1181d4e5823fc98e6cbe9fb0322c139e41ea6a1da383478a5b3238cf9",
-      "rows_in_plan": 4,
-      "rows_present": 4
     }
   }
 }

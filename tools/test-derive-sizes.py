@@ -73,7 +73,7 @@ def main() -> int:
     case("and it is the ANNOUNCE_ERC loop that says so", "derived 1602 != quoted 1601" in out,
          True)
     case("and the SHAPES loop says so too, in its own words",
-         "totals 1602 != ERC-WWWW §7's 1601" in out, True)
+         "totals 1602 != ERC-WWWW §8's 1601" in out, True)
 
     print("\nthe view-tag width is load-bearing, and reaches EVERY payload")
     # The failure this case exists for actually happened: the width moved in one file and
@@ -84,7 +84,7 @@ def main() -> int:
     case("the ANNOUNCE_ERC loop names the new total",
          "schemeId 3 opening: derived 1609 != quoted 1602" in out, True)
     case("the SHAPES loop names the new field pair",
-         "shape (1601, 8) totals 1609 != ERC-WWWW §7's 1602" in out, True)
+         "shape (1601, 8) totals 1609 != ERC-WWWW §8's 1602" in out, True)
 
     print("\nthe shape table -- (ephemeralPubKey, metadata), not the total")
     rc, out = run(('    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),',
@@ -93,7 +93,7 @@ def main() -> int:
     case("and names the shape", "shape (1601, 2) totals 1603" in out, True)
 
     # Two rows sharing a shape is legal ONLY if declared; one appearing quietly is what this
-    # catches. ERC-WWWW §7's recognition rule would go stale and nothing else would say so. The shipped
+    # catches. ERC-WWWW §8's recognition rule would go stale and nothing else would say so. The shipped
     # rows are all distinct, so the mutation adds a colliding one -- the detector is what a future scheme walks into.
     ADD = ('    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),\n',
            '    "schemeId 3 opening":        (SEC1_COMPRESSED + CT,  VIEW_TAG),\n'
@@ -116,30 +116,16 @@ def main() -> int:
     case("a declared collision that is not one exits 1", rc, 1)
     case("and says the two are not the same shape", "the same shape and they are" in out, True)
 
-    print("\nERC-DDDD's entry and descriptor")
-    rc, out = run(('"the reference\'s descriptor":               (DESCRIPTOR_FIXTURE,        1_654)',
-                   '"the reference\'s descriptor":               (DESCRIPTOR_FIXTURE,        1_653)'))
-    case("a wrong descriptor size exits 1", rc, 1)
-    case("and names it", "the reference's descriptor: derived 1654 != quoted 1653" in out, True)
-    # The record header is in every record, so a wider length field reaches the KEYS record
-    # and the descriptor, and not the entry.
-    rc, out = run(("RECORD_HEADER = 1 + 2 ", "RECORD_HEADER = 1 + 4 "))
-    case("a wider record length exits 1", rc, 1)
-    case("and names the records and the descriptor",
-         all(n in out for n in ("SUITE or DELIVERY record: derived 9",
-                                "KEYS record of ERC-8441's keys: derived 1641",
-                                "the reference's descriptor: derived 1660")), True)
-
     print("\nthe meta-addresses and the registration ratios")
     rc, out = run(('"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_634)',
                    '"schemeId 3": (SPENDING_PK + VIEWING_PK_EC + EK,   1_635)'))
     case("a wrong meta-address exits 1", rc, 1)
     case("and names it as a meta-address", "schemeId 3 meta-address" in out, True)
 
-    # schemeId 5's entry is one byte per base scheme (ERC-WWWW §3). The width is what makes the
+    # schemeId 5's entry is one options byte (ERC-KKKK §2). The width is what makes the
     # registration row a rounding error, so it is a derivation and not a constant.
-    rc, out = run(("BASE_SCHEME_ID_BYTES = 1", "BASE_SCHEME_ID_BYTES = 2"))
-    case("a wider base-scheme id exits 1", rc, 1)
+    rc, out = run(("OPTIONS_ENTRY_BYTES = 1", "OPTIONS_ENTRY_BYTES = 2"))
+    case("a wider options entry exits 1", rc, 1)
     case("and names schemeId 5's entry", "schemeId 5 meta-address: derived 2" in out, True)
 
     rc, out = run(('"3": (1_634, "24.8")', '"3": (1_634, "24.7")'))

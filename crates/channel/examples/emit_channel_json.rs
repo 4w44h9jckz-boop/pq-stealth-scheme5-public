@@ -1,12 +1,10 @@
-//! Deterministic fixture for the gas benchmarks: a recipient's schemeId 3 meta-address and
-//! schemeId 5 registry entry in both forms (ERC-WWWW's list, and ERC-DDDD's commitment to a
-//! descriptor that carries the meta-address), then one channel: the schemeId 3 payment that
-//! opens it (counter 0) and its first memo (counter 1), each with the one-time key that spends
-//! it.
+//! Deterministic fixture for the gas benchmarks: a recipient's schemeId 3 meta-address and its
+//! options entry under schemeId 5 (ERC-KKKK §2, both options), then one channel: the schemeId 3
+//! payment that opens it (counter 0) and its first memo (counter 1), each with the one-time key
+//! that spends it.
 //!
 //! The keys and seeds are fixed demonstration values, so this prints REAL private keys for
 //! the demonstration recipient. Never fund them anywhere but a local node.
-use pqsa_channel::descriptor::{self, Descriptor, KeySource, Mechanism, Profile, Record};
 use pqsa_channel::sap::{Match, NAME, SCHEME_ID, ScannerChannels};
 use pqsa_channel::{sap, scheme3};
 use pqsa_core::SenderState;
@@ -48,20 +46,12 @@ fn main() {
     )
     .expect("fixture keygen seed");
     let (meta, master, tracking) = scheme3::keygen(&seed).expect("fixture key generation");
-    let entry = sap::registry_entry(&[scheme3::SCHEME_ID]).expect("fixture entry");
-    assert!(sap::accepts_memos(&entry, scheme3::SCHEME_ID));
-    // The same recipient in the descriptor form: SAP and the blob form on its schemeId 3
-    // channels, and its meta-address in the descriptor. No URI: one is the recipient's choice.
-    let published = Descriptor::new([
-        Record::suite(KeySource::SCHEME_3, Profile::SAP),
-        Record::delivery(KeySource::SCHEME_3, Mechanism::BLOB),
-        Record::keys(KeySource::SCHEME_3, &meta.to_bytes()),
-    ])
-    .expect("fixture descriptor")
-    .to_bytes();
-    let committed = descriptor::entry(&published, "").expect("fixture descriptor entry");
-    let read = descriptor::read(&committed, [published.as_slice()]).expect("it reads back");
-    assert_eq!(read.meta_address().as_ref(), Some(&meta));
+    let options = scheme3::Options {
+        channel: true,
+        blob: true,
+    };
+    let entry = options.entry().expect("fixture entry");
+    assert_eq!(scheme3::Options::read(&entry), options);
     let mut sender = SenderState::resume(&[0x5a; 32], 0);
     // Draw the next seed until one opens a channel. A rejected seed (about 2^-128) is never
     // reused.
@@ -83,13 +73,11 @@ fn main() {
     println!(
         "{}",
         json!({
-            "name": "scheme5-demo-v3",
+            "name": "scheme5-demo-v4",
             "scheme_id": SCHEME_ID,
             "base_scheme_id": scheme3::SCHEME_ID,
             "meta_address": prefixed_hex(&meta.to_bytes()),
             "registry_entry": prefixed_hex(&entry),
-            "descriptor": prefixed_hex(&published),
-            "descriptor_entry": prefixed_hex(&committed),
             "opening": payment(opening.to_bytes(), scheme3::SCHEME_ID, &m0, &master),
             "memo": payment(memo.to_bytes(), SCHEME_ID, &m1, &master),
         })

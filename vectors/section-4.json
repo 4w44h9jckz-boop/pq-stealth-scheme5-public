@@ -1,8 +1,63 @@
 {
   "section": "Section4",
   "vectors": {
+    "V5-09": {
+      "claim": "the schemeId 5 registry entry is one byte of options: bit 0 opens a channel from every schemeId 3 payment, bit 1 reads schemeId 3 payments in the blob form, other bits are ignored, and an entry of any other length opts into nothing",
+      "given": {
+        "entries": {
+          "channel": "01",
+          "blob": "02",
+          "both": "03",
+          "high_bit_set": "83",
+          "only_reserved_bits": "fc",
+          "zero": "00",
+          "empty": "",
+          "two_bytes": "0300",
+          "leading_zero": "0003"
+        },
+        "registered_is": "the entry a registrant would write for what each entry reads as, or none when that is nothing"
+      },
+      "expect": {
+        "channel": {
+          "channel": true,
+          "blob": false,
+          "both": true,
+          "high_bit_set": true,
+          "only_reserved_bits": false,
+          "zero": false,
+          "empty": false,
+          "two_bytes": false,
+          "leading_zero": false
+        },
+        "blob": {
+          "channel": false,
+          "blob": true,
+          "both": true,
+          "high_bit_set": true,
+          "only_reserved_bits": false,
+          "zero": false,
+          "empty": false,
+          "two_bytes": false,
+          "leading_zero": false
+        },
+        "registered": {
+          "channel": "01",
+          "blob": "02",
+          "both": "03",
+          "high_bit_set": "03",
+          "only_reserved_bits": "none",
+          "zero": "none",
+          "empty": "none",
+          "two_bytes": "none",
+          "leading_zero": "none"
+        }
+      },
+      "wrong": {
+        "note": "reading a set reserved bit as a reason to ignore the entry, which a later option would then turn off for every older sender; reading the first byte of a longer entry, which two wallets would then read differently; or sending memos or the blob form to a recipient whose entry does not set the bit, whose scanner does not look for them, so the payment is lost. An empty entry is ERC-6538's unregistered"
+      }
+    },
     "V5-10": {
-      "claim": "the schemeId 3 profile's recipient keys are ERC-8441's, and key generation is deterministic in the seed -- the same 128 bytes produce the same three outputs",
+      "claim": "the channel option's recipient keys are ERC-8441's, and key generation is deterministic in the seed -- the same 128 bytes produce the same three outputs",
       "given": {
         "keygen_seed": "51515151515151515151515151515151515151515151515151515151515151515353535353535353535353535353535353535353535353535353535353535353cd659c44257ffb2ed8a6e6b6870913318190cdce705cb1ed4de7ca4464a566bdc00782a62ba4cccdc05a9e1ee8e17e5f9bffd9cb6d798d500cc8e9f14dbb8877",
         "kem_seed_source": "ML-KEM (d, z) of ACVP keygen tcId 52, so the ek below is NIST's value and not this generator's"
@@ -211,7 +266,7 @@
         "outcome_with_derived_view_tag": "match at counter 0, and the channel is opened"
       },
       "wrong": {
-        "note": "opening a channel because decapsulation succeeded. It always does -- ML-KEM rejects implicitly, which is what this NIST case shows -- so such a scanner keeps one channel for every schemeId 3 payment anyone publishes. Raising on the mismatch is the other error: announce() is permissionless, so an error path there is a scanner denial of service (ERC-WWWW Section 8)"
+        "note": "opening a channel because decapsulation succeeded. It always does -- ML-KEM rejects implicitly, which is what this NIST case shows -- so such a scanner keeps one channel for every schemeId 3 payment anyone publishes. Raising on the mismatch is the other error: announce() is permissionless, so an error path there is a scanner denial of service (ERC-KKKK Section 12)"
       }
     },
     "V5-16": {

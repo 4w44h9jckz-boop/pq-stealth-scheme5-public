@@ -25,7 +25,6 @@ ROOT = TOOLS.parent
 TOOL = TOOLS / "gen_vectors.py"
 sys.path.insert(0, str(TOOLS))
 
-import gcmsiv  # noqa: E402
 import vecprim as vp  # noqa: E402
 
 FAILED: list[str] = []
@@ -39,17 +38,11 @@ def case(name: str, got, want) -> None:
         FAILED.append(name)
 
 
-def tree(plan: str, tier1: dict | None = "keep", aead: dict | None = "keep") -> Path:
-    """A synthetic root. `tier1=None` omits ACVP, `aead=None` the RFC 8452 file."""
+def tree(plan: str, tier1: dict | None = "keep") -> Path:
+    """A synthetic root. `tier1=None` omits ACVP."""
     tmp = Path(tempfile.mkdtemp())
     (tmp / "vectors" / "tier1").mkdir(parents=True)
     (tmp / "vectors" / "PLAN.md").write_text(plan, encoding="utf-8")
-    aead_path = "vectors/tier1/aes-256-gcm-siv-rfc8452.json"
-    if aead == "keep":
-        (tmp / aead_path).write_text((ROOT / aead_path).read_text(encoding="utf-8"),
-                                     encoding="utf-8")
-    elif aead is not None:
-        (tmp / aead_path).write_text(json.dumps(aead), encoding="utf-8")
     if tier1 == "keep":
         real = ROOT / "vectors/tier1/ml-kem-1024-acvp.json"
         (tmp / "vectors/tier1/ml-kem-1024-acvp.json").write_text(
@@ -70,7 +63,7 @@ HDR = "| id | claim | given | expect | wrong |\n|---|---|---|---|---|\n"
 
 # Every supported section, empty: a plan must name all of them, so a case about one section
 # starts from this and fills that one in.
-EMPTY = {"1": [], "2": [], "3": [], "4": [], "5": [], "6": [], "7": []}
+EMPTY = {"1": [], "2": [], "3": [], "4": [], "5": []}
 
 
 def only(**groups: list[str]) -> dict[str, list[str]]:
@@ -164,37 +157,6 @@ def main() -> int:
     case("ECDH commutes", vp.mul(a, vp.mul(b)), vp.mul(b, vp.mul(a)))
     pin_section_1()
 
-    print("\nthe AEAD, against FIPS 197 and every RFC 8452 AEAD_AES_256_GCM_SIV vector")
-    # FIPS 197 Appendix C.3, AES-256.
-    case("AES-256 FIPS 197 C.3",
-         gcmsiv.encrypt_block(gcmsiv.expand_key(bytes(range(32))),
-                              bytes.fromhex("00112233445566778899aabbccddeeff")).hex(),
-         "8ea2b7ca516745bfeafc49904b496089")
-    rfc = json.loads((ROOT / "vectors/tier1/aes-256-gcm-siv-rfc8452.json").read_text())
-    rfc_cases = rfc["aes_256_gcm_siv"]
-    case("the vendored file holds C.2's 24 vectors and C.3's 2",
-         [sum(c["section"] == x for c in rfc_cases) for x in ("C.2", "C.3")], [24, 2])
-    seal_ok = keys_ok = open_ok = polyval_ok = refused = 0
-    for c in rfc_cases:
-        key, nonce, aad, pt = (bytes.fromhex(c[f]) for f in ("key", "nonce", "aad", "plaintext"))
-        result = bytes.fromhex(c["result"])
-        auth, enc = gcmsiv.derive_keys(key, nonce)
-        keys_ok += (auth.hex(), enc.hex()) == (c["auth_key"], c["enc_key"])
-        # POLYVAL's input per RFC 8452 Section 4: padded AAD, padded plaintext, length block.
-        lengths = (8 * len(aad)).to_bytes(8, "little") + (8 * len(pt)).to_bytes(8, "little")
-        pad = lambda b: b + bytes(-len(b) % 16)  # noqa: E731
-        polyval_ok += gcmsiv.polyval(auth, pad(aad) + pad(pt) + lengths).hex() == \
-            c["polyval_result"]
-        seal_ok += gcmsiv.seal(key, nonce, pt, aad) == result
-        open_ok += gcmsiv.open_(key, nonce, result, aad) == pt
-        refused += gcmsiv.open_(key, nonce, result[:-1] + bytes([result[-1] ^ 0x80]), aad) is None
-    n = len(rfc_cases)
-    case("derived keys", keys_ok, n)
-    case("POLYVAL", polyval_ok, n)
-    case("Seal", seal_ok, n)
-    case("Open", open_ok, n)
-    case("Open refuses an altered tag", refused, n)
-
     print("\nthe row list comes from the plan, not from the generator")
     rc, out = run(tree(plan_of(**only(**{"1": ["V1-01"]}))))
     case("a plan naming one §1 row emits one", "Section1: 1/1 slot(s)" in out, True)
@@ -212,7 +174,7 @@ def main() -> int:
     print("\nthe supported group set is fail-closed")
     import gen_vectors as gv  # noqa: E402  -- always present; it is the tool under test
     case("the generator supports exactly the shipped sections", gv.GROUPS,
-         ("1", "2", "3", "4", "5", "6", "7"))
+         ("1", "2", "3", "4", "5"))
     rc, out = run(tree(plan_of(**{"1": ["V1-01"]})))
     case("a missing supported section exits 1", rc, 1)
     case("and names the missing section", "missing supported section(s): Section2" in out, True)
@@ -236,7 +198,7 @@ def main() -> int:
     print("\na withdrawn or reserved plan row is neither emitted nor missing")
     # Group §1 is rendered LAST so the appended rows belong to it -- plan_of emits groups
     # in keyword order and a row line joins the group above it.
-    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "6": [], "7": [], "1": ["V1-01"]})
+    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "1": ["V1-01"]})
     plan += "| V1-90 | ~~a struck-through claim~~ | — | — | **WITHDRAWN.** |\n"
     plan += "| V1-91 | **no vector — deliberately.** a reserved slot | — | — | a vector |\n"
     root = tree(plan)
@@ -251,7 +213,7 @@ def main() -> int:
     # The rule is claim-cell-scoped and case-sensitive: a LIVE row whose failure column
     # mentions "the withdrawn rule" must still be built -- the false positive that scoping
     # exists to prevent. V1-92 is live, unbuilt, and must therefore FAIL the run as missing.
-    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "6": [], "7": [], "1": ["V1-01"]})
+    plan = plan_of(**{"2": [], "3": [], "4": [], "5": [], "1": ["V1-01"]})
     plan += "| V1-92 | a live claim | g | e | the withdrawn rule does not apply |\n"
     rc, out = run(tree(plan))
     case("a live row mentioning 'withdrawn' in its failure column is NOT skipped",
@@ -281,29 +243,6 @@ def main() -> int:
     case("a missing tier-1 file exits 2", rc, 2)
     case("and says tier 1 is NIST's", "does not compute it" in out, True)
 
-    print("\nthe vendored RFC 8452 file is required, and gates the run")
-    rc, out = run(tree(plan_of(**only(**{"1": ["V1-01"]})), aead=None))
-    case("a missing RFC 8452 file exits 2", rc, 2)
-    case("and names it", "no vendored RFC 8452 file" in out, True)
-    altered = json.loads((ROOT / "vectors/tier1/aes-256-gcm-siv-rfc8452.json").read_text())
-    altered["aes_256_gcm_siv"][3]["result"] = "00" + altered["aes_256_gcm_siv"][3]["result"][2:]
-    rc, out = run(tree(plan_of(**only(**{"1": ["V1-01"]})), aead=altered))
-    case("an RFC vector the AEAD disagrees with exits 1", rc, 1)
-    case("and names the case", "C.2 case 3: Seal" in out, True)
-    rc, out = run(tree(plan_of(**only(**{"1": ["V1-01"]})),
-                       aead={**altered, "aes_256_gcm_siv": []}))
-    case("an RFC file with no vectors exits 1", rc, 1)
-
-    print("\nthe notes' VN ids parse, and ship in Section5 alone")
-    root = tree(plan_of(**only(**{"5": ["VN-02", "VN-05"]})))
-    rc, out = run(root)
-    case("a plan with VN rows runs", rc, 0)
-    case("and Section5's file holds them",
-         sorted(json.loads((root / "vectors/section-5.json").read_text())["vectors"]),
-         ["VN-02", "VN-05"])
-    rc, out = run(tree(plan_of(**only(**{"2": ["VN-01"], "5": ["VN-01"]}))))
-    case("a VN id listed in two sections exits 1", rc, 1)
-
     print("\nthe blob layout, against EIP-4844's published constants")
     # EIP-4844's BLS_MODULUS in decimal, as the EIP prints it, and its version byte.
     case("BLS_MODULUS", gv.BLS_MODULUS,
@@ -331,61 +270,35 @@ def main() -> int:
          gv.blob_form_of(3, form[:65] + (4046).to_bytes(2, "big"), b"\x00"),
          {"form": "skip"})
 
-    print("\nthe blob rows' VB ids parse, and ship in Section6 alone")
-    root = tree(plan_of(**only(**{"6": ["VB-01", "VB-05"]})))
+    print("\nthe blob rows' VB ids parse, and ship in Section5 alone")
+    root = tree(plan_of(**only(**{"5": ["VB-01", "VB-05"]})))
     rc, out = run(root)
     case("a plan with VB rows runs", rc, 0)
-    case("and Section6's file holds them",
-         sorted(json.loads((root / "vectors/section-6.json").read_text())["vectors"]),
+    case("and Section5's file holds them",
+         sorted(json.loads((root / "vectors/section-5.json").read_text())["vectors"]),
          ["VB-01", "VB-05"])
-    rc, out = run(tree(plan_of(**only(**{"4": ["VB-01"], "6": ["VB-01"]}))))
+    rc, out = run(tree(plan_of(**only(**{"4": ["VB-01"], "5": ["VB-01"]}))))
     case("a VB id listed in two sections exits 1", rc, 1)
 
-    print("\nthe descriptor, entry and sender, from ERC-DDDD's prose")
-    case("the constants",
-         (gv.ENTRY_MARKER, gv.ENTRY_VERSION, gv.ENTRY_HEADER_BYTES, gv.MAX_URI_BYTES,
-          gv.DESCRIPTOR_FORMAT, gv.MAX_DESCRIPTOR_BYTES, gv.FIRST_SKIPPABLE),
-         (0x00, 0x01, 34, 256, 0x01, 16384, 0x80))
-    case("a record is type, u16be length, value",
-         gv.suite(3, 5), bytes.fromhex("01000400030005"))
-    d = gv.descriptor([gv.delivery(3, 1), gv.suite(3, 5)])
-    case("records are sorted by their encoding", d.hex(), "01" + "01000400030005" + "03000400030001")
-    case("and read back", gv.read_descriptor(d),
-         ("ok", [(1, bytes.fromhex("00030005")), (3, bytes.fromhex("00030001"))]))
-    case("records out of order are malformed",
-         gv.read_descriptor(b"\x01" + gv.delivery(3, 1) + gv.suite(3, 5))[0], "malformed")
-    case("an unknown type below 80 is unsupported",
-         gv.read_descriptor(b"\x01" + gv.record(0x7f, b""))[0], "unsupported")
-    case("and one from 80 is skipped", gv.read_descriptor(b"\x01" + gv.record(0x80, b""))[0],
-         "ok")
-    e = gv.descriptor_entry(d, "x")
-    case("the entry is 00 01, the commitment and the uri",
-         (e[:2], e[2:34], e[34:]), (b"\x00\x01", hashlib.sha256(d).digest(), b"x"))
-    case("and reads back as the descriptor form", gv.read_entry(e)["form"], "descriptor")
-    case("a list reads as the list form", gv.read_entry(b"\x01\x03"),
-         {"form": "list", "bases": [1, 3]})
-    case("the sender reads the committed copy alone",
-         [gv.sender_reads(e, cs)["outcome"] for cs in ([d], [d[:-1]], [])],
-         ["descriptor form", "not committed: as if no entry", "not committed: as if no entry"])
-    case("and the blob form only where a DELIVERY record allows it",
-         gv.sender_reads(e, [d])["blob_form"], True)
-
-    print("\nthe descriptor rows' VD ids parse, and ship in Section7 alone")
-    root = tree(plan_of(**only(**{"7": ["VD-01", "VD-04"]})))
-    rc, out = run(root)
-    case("a plan with VD rows runs", rc, 0)
-    case("and Section7's file holds them",
-         sorted(json.loads((root / "vectors/section-7.json").read_text())["vectors"]),
-         ["VD-01", "VD-04"])
-    rc, out = run(tree(plan_of(**only(**{"2": ["VD-01"], "7": ["VD-01"]}))))
-    case("a VD id listed in two sections exits 1", rc, 1)
+    print("\nthe options entry, from ERC-KKKK Section 2's prose")
+    case("one byte reads bit by bit",
+         [gv.options_read(bytes([b])) for b in (0x01, 0x02, 0x03)],
+         [{"channel": True, "blob": False}, {"channel": False, "blob": True},
+          {"channel": True, "blob": True}])
+    case("reserved bits are ignored", gv.options_read(b"\xfd"), {"channel": True, "blob": False})
+    case("any other length opts into nothing",
+         [gv.options_read(e) for e in (b"", b"\x03\x00", b"\x00\x03")],
+         [{"channel": False, "blob": False}] * 3)
+    case("a registrant writes the bits it means, and nothing for no option",
+         [gv.options_entry({"channel": c, "blob": b}) for c, b in
+          ((True, False), (False, True), (True, True), (False, False))],
+         [b"\x01", b"\x02", b"\x03", None])
 
     print("\nevery KEM value traces to the vendored file")
     root = tree(plan_of(**only(**{"2": ["V5-05"],
                                   "4": ["V5-10", "V5-12", "V5-12a", "V5-13", "V5-14", "V5-15",
                                         "V5-16"],
-                                  "6": ["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"],
-                                  "7": ["VD-01", "VD-03", "VD-04"]})))
+                                  "5": ["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"]})))
     run(root)
     acvp = json.loads((root / "vectors/tier1/ml-kem-1024-acvp.json").read_text())
     known = {x["ek"] for x in acvp["keygen"]}
@@ -396,8 +309,7 @@ def main() -> int:
     known |= {x["ek"] for x in acvp["encapsulation_key_check"]}
     body = {**json.loads((root / "vectors/section-2.json").read_text())["vectors"],
             **json.loads((root / "vectors/section-4.json").read_text())["vectors"],
-            **json.loads((root / "vectors/section-6.json").read_text())["vectors"]}
-    descriptors = json.loads((root / "vectors/section-7.json").read_text())["vectors"]
+            **json.loads((root / "vectors/section-5.json").read_text())["vectors"]}
     # V5-15 must reach the tag check rather than skip on a malformed wire shape.
     v15 = body["V5-15"]
     ann15 = v15["given"]["opening"]
@@ -433,20 +345,7 @@ def main() -> int:
             for x in o:
                 yield from long_hex(x)
 
-    # A descriptor or a KEYS record (ERC-DDDD) holds a meta-address among other bytes, so in
-    # the descriptor rows any value longer than an ek must contain a published ek somewhere.
-    def ek_inside(o):
-        if isinstance(o, str) and all(c in "0123456789abcdef" for c in o):
-            if len(o) >= 2 * 1568:
-                yield tuple(o[i:i + 2 * 1568] for i in range(0, len(o) - 2 * 1568 + 1, 2))
-        elif isinstance(o, dict):
-            for x in o.values():
-                yield from ek_inside(x)
-        elif isinstance(o, list):
-            for x in o:
-                yield from ek_inside(x)
-    found = list(long_hex(body)) + list(ek_inside(descriptors))
-    case("the descriptor rows carry an ek", len(list(ek_inside(descriptors))) > 0, True)
+    found = list(long_hex(body))
     case("KEM-length values appear in the output", len(found) > 0, True)
     case("and every one of them is a NIST-published value",
          [f for f in found if not any(at in known for at in f)], [])

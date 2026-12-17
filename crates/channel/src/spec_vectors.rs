@@ -5,8 +5,6 @@
 //! expanded-key rows need (they start from a given `ss_pq`).
 
 use super::blob::{self, UnresolvedOpenings};
-use super::descriptor::{self, Descriptor, Entry, Invalid, KeySource, Mechanism, Profile, Record};
-use super::notes::*;
 use super::pairwise::*;
 use super::sap::*;
 use super::scheme3::{self, MetaAddress, Opening};
@@ -25,31 +23,21 @@ const SECTION_2: &str = include_str!("../../../vectors/section-2.json");
 const SECTION_3: &str = include_str!("../../../vectors/section-3.json");
 const SECTION_4: &str = include_str!("../../../vectors/section-4.json");
 const SECTION_5: &str = include_str!("../../../vectors/section-5.json");
-const SECTION_6: &str = include_str!("../../../vectors/section-6.json");
-const SECTION_7: &str = include_str!("../../../vectors/section-7.json");
 const ACVP: &str = include_str!("../../../vectors/tier1/ml-kem-1024-acvp.json");
-const RFC_8452: &str = include_str!("../../../vectors/tier1/aes-256-gcm-siv-rfc8452.json");
 
 // ERC-WWWW §1. V1-06 is withdrawn: §1 does not retry with a counter.
 const SECTION_1_CASES: &[&str] = &["V1-01", "V1-02", "V1-03", "V1-04", "V1-05", "V1-07"];
-// ERC-WWWW's memos, discovery entry and reply stream.
-const SECTION_2_CASES: &[&str] = &[
-    "V5-02", "V5-03", "V5-04", "V5-05", "V5-06", "V5-08", "V5-09", "V5-17", "V5-18", "V5-19",
-];
-// ERC-PPPP's stream secret and window.
+// ERC-WWWW's memos.
+const SECTION_2_CASES: &[&str] = &["V5-02", "V5-03", "V5-04", "V5-05", "V5-06", "V5-08"];
+// ERC-WWWW's payment secret and window.
 const SECTION_3_CASES: &[&str] = &["V5-01", "V5-07"];
-// ERC-KKKK's schemeId 3 key source.
+// ERC-KKKK's options entry and channel option.
 const SECTION_4_CASES: &[&str] = &[
-    "V5-10", "V5-11", "V5-12", "V5-12a", "V5-12b", "V5-12c", "V5-13", "V5-14", "V5-15", "V5-16",
+    "V5-09", "V5-10", "V5-11", "V5-12", "V5-12a", "V5-12b", "V5-12c", "V5-13", "V5-14", "V5-15",
+    "V5-16",
 ];
-// ERC-NNNN's encrypted notes.
-const SECTION_5_CASES: &[&str] = &[
-    "VN-01", "VN-02", "VN-03", "VN-04", "VN-05", "VN-06", "VN-07",
-];
-// ERC-BBBB's blob delivery.
-const SECTION_6_CASES: &[&str] = &["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"];
-// ERC-DDDD's channel descriptors.
-const SECTION_7_CASES: &[&str] = &["VD-01", "VD-02", "VD-03", "VD-04"];
+// ERC-KKKK's blob option.
+const SECTION_5_CASES: &[&str] = &["VB-01", "VB-02", "VB-03", "VB-04", "VB-05"];
 
 fn parse(raw: &str) -> Value {
     serde_json::from_slice(raw.as_bytes()).expect("committed fixture is JSON")
@@ -78,16 +66,6 @@ fn section_4() -> &'static Value {
 fn section_5() -> &'static Value {
     static DOC: OnceLock<Value> = OnceLock::new();
     DOC.get_or_init(|| parse(SECTION_5))
-}
-
-fn section_6() -> &'static Value {
-    static DOC: OnceLock<Value> = OnceLock::new();
-    DOC.get_or_init(|| parse(SECTION_6))
-}
-
-fn section_7() -> &'static Value {
-    static DOC: OnceLock<Value> = OnceLock::new();
-    DOC.get_or_init(|| parse(SECTION_7))
 }
 
 fn acvp() -> &'static Value {
@@ -318,14 +296,6 @@ fn vector_ids_match_inventory() {
         vector_ids(section_5()),
         SECTION_5_CASES.iter().copied().collect()
     );
-    assert_eq!(
-        vector_ids(section_6()),
-        SECTION_6_CASES.iter().copied().collect()
-    );
-    assert_eq!(
-        vector_ids(section_7()),
-        SECTION_7_CASES.iter().copied().collect()
-    );
 }
 
 // --- ERC-WWWW §1 -------------------------------------------------------------
@@ -382,7 +352,7 @@ fn v1_07_view_tag_byte() {
     }
 }
 
-// --- ERC-PPPP and ERC-WWWW §2 to §7: the channel and its memos, from a key ------
+// --- ERC-WWWW §2 to §9: the channel and its memos, from a key -----------------
 
 #[test]
 fn v5_01_payment_secrets() {
@@ -480,7 +450,6 @@ fn v5_03_v5_04_stealth_key_pair_and_address() {
         stealth_address: address(expect, "address"),
         shared_secret: Zeroizing::new(ss_1),
         counter: 1,
-        stream: Stream::Payment,
         channel_key: Zeroizing::new([0; 32]),
     };
     assert_eq!(
@@ -581,31 +550,32 @@ fn v5_08_the_address_decides_a_memo() {
     );
 }
 
+// --- ERC-KKKK §2 to §6: the options entry and the channel option ---------------
+
 #[test]
-fn v5_09_the_registry_entry() {
-    let v = row(section_2(), "V5-09");
-    let given = obj(v, "given");
+fn v5_09_the_options_entry() {
+    let v = row(section_4(), "V5-09");
+    let entries = obj(obj(v, "given"), "entries")
+        .as_object()
+        .expect("an object");
     let expect = obj(v, "expect");
-    let base = u64_field(given, "base_scheme");
-    assert_eq!(base, scheme3::SCHEME_ID);
-    let entries = obj(given, "entries").as_object().expect("an object");
-    assert_eq!(entries.len(), 8);
+    assert_eq!(entries.len(), 9);
     for (name, entry) in entries {
         let entry = hex::decode(entry.as_str().expect("hex")).expect("hex");
+        let read = scheme3::Options::read(&entry);
         assert_eq!(
-            base_schemes(&entry).is_some(),
-            bool_field(obj(expect, "well_formed"), name),
+            read.channel,
+            bool_field(obj(expect, "channel"), name),
             "{name}"
         );
-        assert_eq!(
-            accepts_memos(&entry, base),
-            bool_field(obj(expect, "memos"), name),
-            "{name}"
-        );
+        assert_eq!(read.blob, bool_field(obj(expect, "blob"), name), "{name}");
+        let registered = s(obj(expect, "registered"), name);
+        match read.entry() {
+            Ok(bytes) => assert_eq!(encode(&bytes), registered, "{name}"),
+            Err(_) => assert_eq!(registered, "none", "{name}"),
+        }
     }
 }
-
-// --- ERC-KKKK: the schemeId 3 key source -------------------------------------
 
 #[test]
 fn v5_10_recipient_keys_match_nist_ek() {
@@ -857,396 +827,11 @@ fn v5_16_a_replayed_opening_and_re_delivery() {
     }
 }
 
-// --- ERC-WWWW §9: the reply stream --------------------------------------------
-
-/// V5-12's channel key, checked against the `k_pairwise` a row states.
-fn v5_12_key(given: &Value) -> Zeroizing<Bytes32> {
-    let k = channel_key_of(v5_12_parts());
-    assert_eq!(encode(&*k), s(given, "k_pairwise"));
-    k
-}
-
-fn outcome_of(counter: Option<u128>) -> String {
-    counter.map_or_else(|| "skip".to_owned(), |c| format!("match at counter {c}"))
-}
-
-#[test]
-fn v5_17_reply_memos_pay_the_reply_key() {
-    let v = row(section_2(), "V5-17");
-    let (given, expect) = (obj(v, "given"), obj(v, "expect"));
-    let k = v5_12_key(given);
-    let initiator = Master {
-        spending_seed: Zeroizing::new(b32(given, "reply_sk")),
-    };
-    let reply_pk = point(&hx(given, "reply_pk"));
-    assert_eq!(
-        pqsa_ec::public_point(&initiator.spending_seed),
-        Ok(reply_pk)
-    );
-
-    let mut back = SenderChannel::reply(k.clone(), reply_pk);
-    let mut book = ScannerChannels::default();
-    assert!(book.open_reply(&k, reply_pk));
-    for want in obj(expect, "memos").as_array().unwrap() {
-        let c = u128::from(u64_field(want, "counter"));
-        assert_eq!(encode(&*Stream::Reply.secret(&k, c)), s(want, "ss"));
-        assert_eq!(back.next_counter(), c);
-        let m = back.pay().unwrap();
-        let (a, e, md) = m.to_bytes();
-        assert_eq!(encode(&a), s(want, "stealthAddress"));
-        assert_eq!(encode(&e), s(want, "ephemeralPubKey"));
-        assert_eq!(encode(&md), s(want, "metadata"));
-        let hit = book.match_memo(&m).unwrap();
-        assert_eq!((hit.stream, hit.counter), (Stream::Reply, c));
-        if c == 1 {
-            let key = spend_key(&initiator, &hit).unwrap();
-            assert_eq!(
-                encode(spend_key_bytes(&key)),
-                s(expect, "stealth_sk_at_counter_1")
-            );
-        }
-    }
-    let wrong = obj(v, "wrong");
-    let (_, a) = Stream::Payment.payment_at(&k, 1, &reply_pk).unwrap();
-    assert_eq!(encode(&a), s(wrong, "payment_label_address_at_counter_1"));
-    let (_, a) = Stream::Reply
-        .payment_at(&k, 1, &v5_10_point("spending_pk"))
-        .unwrap();
-    assert_eq!(encode(&a), s(wrong, "responders_key_address_at_counter_1"));
-}
-
-#[test]
-fn v5_18_the_payment_and_reply_streams_stay_apart() {
-    let v = row(section_2(), "V5-18");
-    let (given, expect) = (obj(v, "given"), obj(v, "expect"));
-    let k = v5_12_key(given);
-    let spending = point(&hx(given, "spending_pk"));
-    assert_eq!(spending, v5_10_point("spending_pk"));
-    let reply_pk = point(&hx(given, "reply_pk"));
-    let mut initiator = ScannerChannels::default();
-    assert!(initiator.open_reply(&k, reply_pk));
-    let mut responder = ScannerChannels::default();
-    assert!(responder.open(&k, spending));
-    for m in obj(given, "memos_in_order").as_array().unwrap() {
-        let name = s(m, "name");
-        let got = outcome_of(initiator.match_memo(&memo(m)).map(|h| h.counter));
-        assert_eq!(
-            got,
-            s(obj(expect, "initiator_reply_window"), name),
-            "{name}"
-        );
-        let got = outcome_of(responder.match_memo(&memo(m)).map(|h| h.counter));
-        assert_eq!(
-            got,
-            s(obj(expect, "responder_payment_window"), name),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn v5_19_the_reply_key_rule() {
-    let v = row(section_2(), "V5-19");
-    let (given, expect) = (obj(v, "given"), obj(v, "expect"));
-    let sequences = obj(given, "reply_keys_matched_in_order")
-        .as_object()
-        .unwrap();
-    assert_eq!(sequences.len(), 5);
-    for (name, keys) in sequences {
-        let mut state = ReplyKeys::default();
-        for key in keys.as_array().unwrap() {
-            state.observe(point(&hex::decode(key.as_str().unwrap()).unwrap()));
-        }
-        let want = obj(obj(expect, "reply_memos_pay"), name).as_str();
-        let got = state.usable().map(|key| encode(key.as_bytes()));
-        assert_eq!(got.as_deref(), want, "{name}");
-    }
-}
-
-// --- ERC-NNNN: encrypted notes ------------------------------------------------
-
-/// What a scanner reports for a note, in the fixtures' shape.
-fn read_of(n: Option<&Note>) -> Value {
-    match n {
-        None => serde_json::json!({"outcome": "skip"}),
-        Some(n) => {
-            let type_known = [TYPE_DATA, TYPE_REPLY_KEY].contains(&n.kind);
-            serde_json::json!({
-                "outcome": outcome_of(Some(n.counter)),
-                "type": format!("{:02x}", n.kind),
-                "body": encode(&*n.body),
-                "type_known": type_known,
-                "reply_key": n.reply_key().map(|key| encode(key.as_bytes())),
-            })
-        }
-    }
-}
-
-fn inbox(direction: Direction, k: &Bytes32) -> NoteScanners {
-    let mut inbox = NoteScanners::default();
-    assert!(inbox.open(direction, k));
-    inbox
-}
-
-#[test]
-fn vn_01_note_secrets_keys_and_tags() {
-    let v = row(section_5(), "VN-01");
-    let (given, expect) = (obj(v, "given"), obj(v, "expect"));
-    let k = v5_12_key(given);
-    for (name, direction) in [("forward", Direction::Forward), ("reply", Direction::Reply)] {
-        assert_eq!(s(obj(given, "labels"), name).as_bytes(), direction.label());
-        for c in u64_array(given, "counters") {
-            let want = obj(
-                obj(obj(expect, "by_stream_and_counter"), name),
-                &c.to_string(),
-            );
-            let secret = note_secret(direction, &k, u128::from(c));
-            assert_eq!(encode(&*secret), s(want, "s"));
-            assert_eq!(encode(&*note_key(&secret)), s(want, "note_key"));
-            assert_eq!(encode(&note_tag(&secret)), s(want, "note_tag"));
-        }
-    }
-    let wrong = obj(v, "wrong");
-    assert_eq!(
-        encode(&*payment_secret(&k, 1)),
-        s(wrong, "payment_label_secret_at_counter_1")
-    );
-    assert_ne!(
-        s(wrong, "payment_label_secret_at_counter_1"),
-        encode(&*note_secret(Direction::Forward, &k, 1))
-    );
-}
-
-#[test]
-fn vn_02_a_data_note() {
-    let v = row(section_5(), "VN-02");
-    let (given, expect) = (obj(v, "given"), obj(v, "expect"));
-    let k = v5_12_key(given);
-    let body = hx(given, "body");
-    assert_eq!(body, s(given, "body_ascii").as_bytes());
-    let secret = note_secret(Direction::Forward, &k, 1);
-    assert_eq!(encode(&*secret), s(expect, "s"));
-    assert_eq!(encode(&*note_key(&secret)), s(expect, "note_key"));
-    let mut out = NoteSender::new(k.clone(), Direction::Forward);
-    let n = out.send(TYPE_DATA, &body).unwrap();
-    assert_eq!(encode(&n), s(expect, "note"));
-    assert_eq!(n.len() as u64, u64_field(expect, "note_bytes"));
-    assert_eq!(encode(&n[..NOTE_TAG_BYTES]), s(expect, "note_tag"));
-    let tag = obj(obj(expect, "rfc8452_intermediates"), "tag");
-    assert_eq!(
-        encode(&n[n.len() - AEAD_TAG_BYTES..]),
-        tag.as_str().unwrap()
-    );
-    let opened = open(&note_key(&secret), &n[NOTE_TAG_BYTES..]).unwrap();
-    assert_eq!(encode(&*opened), s(expect, "plaintext"));
-
-    // Each wrong note carries the right tag and does not open: a skip, and nothing recorded.
-    let mut scanner = inbox(Direction::Forward, &k);
-    for name in [
-        "counter_as_nonce",
-        "note_tag_as_associated_data",
-        "type_outside_the_ciphertext",
-    ] {
-        let wrong = hx(obj(v, "wrong"), name);
-        assert_eq!(wrong[..NOTE_TAG_BYTES], n[..NOTE_TAG_BYTES], "{name}");
-        assert!(scanner.match_note(&wrong).is_none(), "{name}");
-    }
-    let got = scanner.match_note(&n).unwrap();
-    assert_eq!(
-        (got.counter, got.kind, &got.body[..]),
-        (1, TYPE_DATA, &body[..])
-    );
-}
-
-#[test]
-fn vn_03_a_reply_key_note() {
-    let v = row(section_5(), "VN-03");
-    let (given, expect) = (obj(v, "given"), obj(v, "expect"));
-    let k = v5_12_key(given);
-    let reply_pk = point(&hx(given, "reply_pk"));
-    assert_eq!(
-        reply_pk,
-        point(&hx(obj(row(section_2(), "V5-17"), "given"), "reply_pk"))
-    );
-    let mut out = NoteSender::new(k.clone(), Direction::Forward);
-    let data = out
-        .send_data(&hx(obj(row(section_5(), "VN-02"), "given"), "body"))
-        .unwrap();
-    let n = out.send_reply_key(&reply_pk).unwrap();
-    assert_eq!(encode(&n), s(expect, "note"));
-    assert_eq!(n.len() as u64, u64_field(expect, "note_bytes"));
-
-    let mut scanner = inbox(Direction::Forward, &k);
-    let reads = [&data, &n].map(|x| scanner.match_note(x));
-    let want = obj(expect, "responder_reads").as_array().unwrap();
-    for (got, want) in reads.iter().zip(want) {
-        assert_eq!(&read_of(got.as_ref()), want);
-    }
-    let mut keys = ReplyKeys::default();
-    keys.observe(reads[1].as_ref().unwrap().reply_key().unwrap());
-    assert_eq!(
-        keys.usable().map(|key| encode(key.as_bytes())).as_deref(),
-        Some(s(expect, "reply_memos_pay"))
-    );
-
-    let uncompressed = hx(obj(v, "wrong"), "uncompressed_key_body");
-    let n = inbox(Direction::Forward, &k)
-        .match_note(&uncompressed)
-        .expect("matched, at counter 2");
-    assert_eq!((n.counter, n.kind, n.body.len()), (2, TYPE_REPLY_KEY, 65));
-    assert!(n.reply_key().is_none());
-}
-
-#[test]
-fn vn_04_the_window_over_notes() {
-    let v = row(section_5(), "VN-04");
-    let given = obj(v, "given");
-    let k = v5_12_key(given);
-    assert_eq!(u64_field(given, "SCAN_LOOKAHEAD"), SCAN_LOOKAHEAD as u64);
-    let mut scanner = inbox(Direction::Forward, &k);
-    let notes = obj(given, "notes_in_order").as_array().unwrap();
-    let outcomes = str_array(obj(v, "expect"), "outcomes");
-    assert_eq!(notes.len(), outcomes.len());
-    for (n, want) in notes.iter().zip(outcomes) {
-        let c = u128::from(u64_field(n, "sent_at_counter"));
-        let note = hx(n, "note");
-        assert_eq!(
-            note,
-            note_at(
-                Direction::Forward,
-                &k,
-                c,
-                TYPE_DATA,
-                format!("note {c}").as_bytes()
-            )
-            .unwrap()
-        );
-        let got = outcome_of(scanner.match_note(&note).map(|x| x.counter));
-        assert_eq!(got, want, "note sent at counter {c}");
-    }
-}
-
-#[test]
-fn vn_05_the_aead_decides() {
-    let v = row(section_5(), "VN-05");
-    let given = obj(v, "given");
-    let k = v5_12_key(given);
-    let mut scanner = inbox(Direction::Forward, &k);
-    let want = obj(obj(v, "expect"), "outcomes");
-    let notes = obj(given, "notes_in_order").as_array().unwrap();
-    assert_eq!(s(notes.last().unwrap(), "name"), "genuine");
-    for n in notes {
-        let name = s(n, "name");
-        let got = outcome_of(scanner.match_note(&hx(n, "note")).map(|x| x.counter));
-        assert_eq!(got, s(want, name), "{name}");
-    }
-}
-
-#[test]
-fn vn_06_each_direction_has_its_own_stream() {
-    let v = row(section_5(), "VN-06");
-    let (given, expect) = (obj(v, "given"), obj(v, "expect"));
-    let k = v5_12_key(given);
-    let body = hx(given, "body");
-    let ours = NoteSender::new(k.clone(), Direction::Forward)
-        .send_data(&body)
-        .unwrap();
-    let theirs = NoteSender::new(k.clone(), Direction::Reply)
-        .send_data(&body)
-        .unwrap();
-    assert_eq!(encode(&ours), s(given, "initiator_note"));
-    assert_eq!(encode(&theirs), s(given, "responder_note"));
-    for (window, direction) in [
-        ("responder_forward_window", Direction::Forward),
-        ("initiator_reply_window", Direction::Reply),
-    ] {
-        let mut scanner = inbox(direction, &k);
-        // Each party's own note first: a window that matched it would report the party's
-        // own message as one received.
-        let order = if direction == Direction::Forward {
-            [("responder_note", &theirs), ("initiator_note", &ours)]
-        } else {
-            [("initiator_note", &ours), ("responder_note", &theirs)]
-        };
-        for (name, note) in order {
-            let got = outcome_of(scanner.match_note(note).map(|x| x.counter));
-            assert_eq!(got, s(obj(expect, window), name), "{window} {name}");
-        }
-    }
-    assert_eq!(
-        s(obj(v, "wrong"), "one_label_responder_note"),
-        encode(&ours)
-    );
-}
-
-#[test]
-fn vn_07_short_notes_unknown_types_and_reply_keys_without_a_key() {
-    let v = row(section_5(), "VN-07");
-    let (given, expect) = (obj(v, "given"), obj(v, "expect"));
-    let k = v5_12_key(given);
-    let mut forward = inbox(Direction::Forward, &k);
-    for n in obj(given, "forward_notes_in_order").as_array().unwrap() {
-        let name = s(n, "name");
-        let got = read_of(forward.match_note(&hx(n, "note")).as_ref());
-        assert_eq!(&got, obj(obj(expect, "forward_window"), name), "{name}");
-    }
-    let got = read_of(
-        inbox(Direction::Reply, &k)
-            .match_note(&hx(given, "reply_stream_note"))
-            .as_ref(),
-    );
-    assert_eq!(&got, obj(obj(expect, "reply_window"), "reply_stream_note"));
-}
-
-/// The AEAD the reference uses is RFC 8452's: every AEAD_AES_256_GCM_SIV vector of its
-/// Appendix C, with their nonces and associated data, through the crate's general interface.
-#[test]
-fn the_aead_is_rfc_8452s() {
-    use aes_gcm_siv::aead::{Aead, Payload};
-    use aes_gcm_siv::{Aes256GcmSiv, KeyInit, Nonce};
-    let cases = obj(&parse(RFC_8452), "aes_256_gcm_siv")
-        .as_array()
-        .unwrap()
-        .clone();
-    assert_eq!(cases.len(), 26);
-    for c in &cases {
-        let cipher = Aes256GcmSiv::new_from_slice(&hx(c, "key")).unwrap();
-        let nonce = Nonce::try_from(hx(c, "nonce").as_slice()).unwrap();
-        let (aad, pt, result) = (hx(c, "aad"), hx(c, "plaintext"), hx(c, "result"));
-        let sealed = cipher
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: &pt,
-                    aad: &aad,
-                },
-            )
-            .unwrap();
-        assert_eq!(sealed, result);
-        let opened = cipher
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: &result,
-                    aad: &aad,
-                },
-            )
-            .unwrap();
-        assert_eq!(opened, pt);
-        if nonce == Nonce::default() && aad.is_empty() {
-            // The note profile's own entry points, where the RFC case fits them.
-            let key: Bytes32 = hx(c, "key").try_into().unwrap();
-            assert_eq!(seal(&key, &pt).unwrap(), result);
-            assert_eq!(open(&key, &result).as_deref(), Some(&pt));
-        }
-    }
-}
-
-// --- ERC-BBBB: blob delivery ---------------------------------------------------
+// --- ERC-KKKK §7 to §11: the blob option ----------------------------------------
 
 /// VB-01's blob: zero except the field elements it lists.
 fn vb_blob() -> Vec<u8> {
-    let expect = obj(row(section_6(), "VB-01"), "expect");
+    let expect = obj(row(section_5(), "VB-01"), "expect");
     let from = u64_field(expect, "field_elements_from") as usize;
     let mut data = vec![0u8; blob::BYTES_PER_BLOB];
     for (j, fe) in str_array(expect, "field_elements").into_iter().enumerate() {
@@ -1290,7 +875,7 @@ fn v5_14_opening() -> Opening {
 
 #[test]
 fn vb_01_the_layout() {
-    let v = row(section_6(), "VB-01");
+    let v = row(section_5(), "VB-01");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     let ct = hx(given, "ct");
@@ -1327,7 +912,7 @@ fn vb_01_the_layout() {
 
 #[test]
 fn vb_02_the_blob_form() {
-    let v = row(section_6(), "VB-02");
+    let v = row(section_5(), "VB-02");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     let (id, addr, epk_ct, md) = event(obj(given, "calldata_form"));
@@ -1392,7 +977,7 @@ fn vb_02_the_blob_form() {
 
 #[test]
 fn vb_03_which_form_an_announcement_is() {
-    let v = row(section_6(), "VB-03");
+    let v = row(section_5(), "VB-03");
     let given = obj(v, "given");
     let announcements = obj(given, "announcements").as_array().unwrap();
     let forms = obj(obj(v, "expect"), "forms").as_array().unwrap();
@@ -1419,7 +1004,7 @@ fn vb_03_which_form_an_announcement_is() {
 
 #[test]
 fn vb_04_the_scanner_with_and_without_the_blob() {
-    let v = row(section_6(), "VB-04");
+    let v = row(section_5(), "VB-04");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     let a = blob_announcement(obj(given, "blob_form"));
@@ -1466,7 +1051,7 @@ fn vb_04_the_scanner_with_and_without_the_blob() {
 
 #[test]
 fn vb_05_held_announcements_and_their_recovery() {
-    let v = row(section_6(), "VB-05");
+    let v = row(section_5(), "VB-05");
     let given = obj(v, "given");
     let expect = obj(v, "expect");
     let r = v5_14_recipient(&v5_14_opening());
@@ -1559,227 +1144,4 @@ fn vb_05_held_announcements_and_their_recovery() {
         assert_eq!(held.len() as u64, u64_field(want, "held_after"), "{name}");
         assert!(book.len() <= 1, "{name}: one channel at most");
     }
-}
-
-// --- ERC-DDDD ----------------------------------------------------------------
-
-fn id16(v: &Value, key: &str) -> u16 {
-    u16::try_from(u64_field(v, key)).expect("a 16-bit identifier")
-}
-
-fn invalid_name(e: Invalid) -> &'static str {
-    match e {
-        Invalid::Malformed => "malformed",
-        Invalid::Unsupported => "unsupported",
-        Invalid::NotCommitted => "not committed",
-    }
-}
-
-#[test]
-fn vd_01_the_descriptor_and_the_entry() {
-    let v = row(section_7(), "VD-01");
-    let given = obj(v, "given");
-    let expect = obj(v, "expect");
-    let records: Vec<Record> = obj(given, "records_in_any_order")
-        .as_array()
-        .expect("records")
-        .iter()
-        .map(|r| {
-            let source = KeySource(id16(r, "source"));
-            match s(r, "type") {
-                "SUITE" => Record::suite(source, Profile(id16(r, "profile"))),
-                "KEYS" => Record::keys(source, &hx(r, "keys")),
-                "DELIVERY" => Record::delivery(source, Mechanism(id16(r, "mechanism"))),
-                other => panic!("unknown record type {other}"),
-            }
-        })
-        .collect();
-    let given_order: Vec<u8> = [vec![descriptor::FORMAT]]
-        .into_iter()
-        .chain(records.iter().map(Record::to_bytes))
-        .flatten()
-        .collect();
-    let d = Descriptor::new(records).unwrap();
-    let bytes = d.to_bytes();
-    assert_eq!(encode(&bytes), s(expect, "descriptor"));
-    assert_eq!(bytes.len() as u64, u64_field(expect, "descriptor_bytes"));
-    let kinds: Vec<&str> = d
-        .records()
-        .iter()
-        .map(|r| match r.kind {
-            descriptor::SUITE => "SUITE",
-            descriptor::KEYS => "KEYS",
-            descriptor::DELIVERY => "DELIVERY",
-            _ => "other",
-        })
-        .collect();
-    assert_eq!(kinds, str_array(expect, "record_order"));
-    let encoded: Vec<String> = d.records().iter().map(|r| encode(&r.to_bytes())).collect();
-    assert_eq!(encoded, str_array(expect, "records"));
-    assert_eq!(encode(&d.commitment()), s(expect, "commitment"));
-    let bare = descriptor::entry(&bytes, "").unwrap();
-    assert_eq!(encode(&bare), s(expect, "entry_without_uri"));
-    assert_eq!(
-        bare.len() as u64,
-        u64_field(expect, "entry_without_uri_bytes")
-    );
-    let located = descriptor::entry(&bytes, s(given, "uri")).unwrap();
-    assert_eq!(encode(&located), s(expect, "entry"));
-    assert_eq!(located.len() as u64, u64_field(expect, "entry_bytes"));
-    assert_eq!(
-        d.meta_address().map(|m| m.to_bytes()),
-        d.keys(KeySource::SCHEME_3).map(<[u8]>::to_vec)
-    );
-
-    let wrong = obj(v, "wrong");
-    let as_given = descriptor::commitment(&given_order);
-    assert_eq!(encode(&as_given), s(wrong, "records_as_given"));
-    assert_ne!(as_given, d.commitment());
-    assert_eq!(
-        Descriptor::from_bytes(&given_order),
-        Err(Invalid::Malformed)
-    );
-    let little = hx(wrong, "length_little_endian");
-    assert_eq!(
-        Descriptor::from_bytes(&[&[descriptor::FORMAT][..], &little].concat()),
-        Err(Invalid::Malformed)
-    );
-    assert_eq!(
-        encode(&descriptor::commitment(&bytes[1..])),
-        s(wrong, "commitment_without_format_byte")
-    );
-}
-
-#[test]
-fn vd_02_the_two_forms_of_the_entry() {
-    let v = row(section_7(), "VD-02");
-    let given = obj(obj(v, "given"), "entries").as_array().expect("entries");
-    let want = obj(obj(v, "expect"), "forms").as_array().expect("forms");
-    assert_eq!(given.len(), want.len());
-    for (g, w) in given.iter().zip(want) {
-        let name = s(g, "name");
-        assert_eq!(name, s(w, "name"));
-        let entry = hx(g, "entry");
-        match Entry::parse(&entry) {
-            Ok(Entry::List(bases)) => {
-                assert_eq!(s(w, "form"), "list", "{name}");
-                let want_bases: Vec<u64> = u64_array(w, "bases");
-                assert_eq!(
-                    bases.iter().map(|&b| u64::from(b)).collect::<Vec<_>>(),
-                    want_bases,
-                    "{name}"
-                );
-            }
-            Ok(Entry::Committed { commitment, uri }) => {
-                assert_eq!(s(w, "form"), "descriptor", "{name}");
-                assert_eq!(encode(&commitment), s(w, "commitment"), "{name}");
-                assert_eq!(uri, s(w, "uri"), "{name}");
-            }
-            Err(e) => assert_eq!(invalid_name(e), s(w, "form"), "{name}"),
-        }
-        assert_eq!(
-            base_schemes(&entry).is_some(),
-            bool_field(w, "list_reader_well_formed"),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn vd_03_what_a_reader_refuses_and_skips() {
-    let v = row(section_7(), "VD-03");
-    let given = obj(obj(v, "given"), "descriptors")
-        .as_array()
-        .expect("descriptors");
-    let want = obj(obj(v, "expect"), "outcomes")
-        .as_array()
-        .expect("outcomes");
-    assert_eq!(given.len(), want.len());
-    for (g, w) in given.iter().zip(want) {
-        let name = s(g, "name");
-        assert_eq!(name, s(w, "name"));
-        let bytes = if g.get("descriptor").is_some() {
-            hx(g, "descriptor")
-        } else {
-            // "01, then one record of type 80 whose value is n - 4 zero bytes"
-            let n = usize::try_from(u64_field(g, "bytes")).unwrap();
-            let value = vec![0u8; n - 4];
-            [
-                vec![descriptor::FORMAT],
-                Record { kind: 0x80, value }.to_bytes(),
-            ]
-            .concat()
-        };
-        let got = Descriptor::from_bytes(&bytes);
-        let outcome = match &got {
-            Ok(_) => "ok",
-            Err(e) => invalid_name(*e),
-        };
-        assert_eq!(outcome, s(w, "outcome"), "{name}");
-        if let Ok(d) = got {
-            assert_eq!(d.to_bytes(), bytes, "{name}: re-encodes to its own bytes");
-        }
-    }
-}
-
-#[test]
-fn vd_04_what_a_sender_reads() {
-    let v = row(section_7(), "VD-04");
-    let scenarios = obj(obj(v, "given"), "scenarios")
-        .as_array()
-        .expect("scenarios");
-    let expect = obj(v, "expect");
-    let want = obj(expect, "decisions").as_array().expect("decisions");
-    assert_eq!(scenarios.len(), want.len());
-    let keys_given = hx(
-        &obj(row(section_7(), "VD-01"), "given")["records_in_any_order"][1],
-        "keys",
-    );
-    for (g, w) in scenarios.iter().zip(want) {
-        let name = s(g, "name");
-        assert_eq!(name, s(w, "name"));
-        let entry = hx(g, "entry");
-        let copies: Vec<Vec<u8>> = str_array(g, "copies")
-            .into_iter()
-            .map(|c| hex::decode(c).unwrap())
-            .collect();
-        let read = descriptor::read(&entry, copies.iter().map(Vec::as_slice));
-        let (outcome, d) = match read {
-            Ok(d) => match Entry::parse(&entry).unwrap() {
-                Entry::List(_) => ("list form".to_owned(), Some(d)),
-                Entry::Committed { .. } => ("descriptor form".to_owned(), Some(d)),
-            },
-            Err(e) => (format!("{}: as if no entry", invalid_name(e)), None),
-        };
-        assert_eq!(outcome, s(w, "outcome"), "{name}");
-        let sap = d
-            .as_ref()
-            .is_some_and(|d| d.accepts(KeySource::SCHEME_3, Profile::SAP));
-        let notes = d
-            .as_ref()
-            .is_some_and(|d| d.accepts(KeySource::SCHEME_3, Profile::NOTES));
-        let blob_form = d
-            .as_ref()
-            .is_some_and(|d| d.delivers(KeySource::SCHEME_3, Mechanism::BLOB));
-        let keys = d.as_ref().and_then(Descriptor::meta_address);
-        assert_eq!(sap, bool_field(w, "memos"), "{name}");
-        assert_eq!(notes, bool_field(w, "notes"), "{name}");
-        assert_eq!(blob_form, bool_field(w, "blob_form"), "{name}");
-        let keys_from = if keys.is_some() {
-            "the descriptor"
-        } else {
-            "the schemeId 3 registration"
-        };
-        assert_eq!(keys_from, s(w, "keys_from"), "{name}");
-        if let Some(m) = keys {
-            assert_eq!(m.to_bytes(), keys_given, "{name}: VD-01's keys");
-        }
-        // A list-form entry agrees with ERC-WWWW §3's reading of it.
-        if let Ok(Entry::List(_)) = Entry::parse(&entry) {
-            assert_eq!(accepts_memos(&entry, scheme3::SCHEME_ID), sap, "{name}");
-        }
-    }
-    let of = |bases: &[u8]| encode(&Descriptor::of_list(bases).unwrap().to_bytes());
-    assert_eq!(of(&[3]), s(expect, "list_form_3_reads_as"));
-    assert_eq!(of(&[1, 3]), s(expect, "list_form_1_and_3_reads_as"));
 }

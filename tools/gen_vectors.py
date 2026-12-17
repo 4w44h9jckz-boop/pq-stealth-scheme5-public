@@ -35,12 +35,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import gcmsiv  # noqa: E402
 import vecprim as vp  # noqa: E402
 
 PLAN = Path("vectors/PLAN.md")
 TIER1 = Path("vectors/tier1/ml-kem-1024-acvp.json")
-TIER1_AEAD = Path("vectors/tier1/aes-256-gcm-siv-rfc8452.json")
 
 # ML-KEM-1024's lengths, from FIPS 203 with k = 4, du = 11, dv = 5: ek = 384k + 32 and
 # ct = 32(du*k + dv). The expanded dk is dk_pke(384k) || ek || H(ek)(32) || z(32), which is
@@ -58,13 +56,12 @@ EK_SOURCE = (f"dk[{EK_IN_DK.start}:{EK_IN_DK.stop}] per FIPS 203's expanded key 
 # them: there is no partial run, which is what lets the manifest be REPLACED rather than
 # merged below. `main` compares this set with the plan directly.
 #
-# One group per file, and each file belongs to one document: Section1 and Section2 to ERC-WWWW
-# (schemeId 5 payments), Section3 to ERC-PPPP (the channel), Section4 to ERC-KKKK (the
-# schemeId 3 key source), Section5 to ERC-NNNN (encrypted notes), Section6 to ERC-BBBB (blob
-# delivery) and Section7 to ERC-DDDD (channel descriptors). The V5 ids are shared across
-# Sections 2 to 4, so an id names one row whichever file it ships in; the notes' ids start VN,
-# the blob rows' VB and the descriptor rows' VD.
-GROUPS = ("1", "2", "3", "4", "5", "6", "7")
+# One group per file. Section1 is common to every schemeId; Section2 and Section3 belong to
+# ERC-WWWW (schemeId 5: memos, and the counter secret and window); Section4 and Section5 to
+# ERC-KKKK (ERC-8441's options: the options entry and a channel from a schemeId 3 payment,
+# then the blob form). The V5 ids are shared across Sections 2 to 4, so an id names one row
+# whichever file it ships in; the blob rows' ids start VB.
+GROUPS = ("1", "2", "3", "4", "5")
 
 GROUP = re.compile(r"^## (?:\d+[a-z]?)\.\s*Section([\d.]+)")
 ROW = re.compile(r"^\|\s*(V[0-9A-Z]+-\d+[a-z]?)\s*\|")
@@ -91,19 +88,12 @@ def claim_cell(line: str) -> str:
     cells = CODE_SPAN.sub("", line).split("|")
     return cells[2].strip() if len(cells) > 2 else ""
 
-# Read off ERC-WWWW Section 2 and ERC-KKKK Section 4 rather than remembered: a remembered
+# Read off ERC-WWWW Section 3 and ERC-KKKK Section 4 rather than remembered: a remembered
 # separator that appears nowhere in the specification would derive every V5 row under the
 # wrong constant.
 DS_CHANNEL = b"pq-stealth/pairwise/v1"
 DS_PAYMENT = b"pq-stealth/pairwise-payment/v1"
-DS_PAYMENT_REPLY = b"pq-stealth/pairwise-payment-reply/v1"
-DS_NOTE = b"pq-stealth/pairwise-note/v1"
-DS_NOTE_REPLY = b"pq-stealth/pairwise-note-reply/v1"
-DS_NOTE_KEY = b"pq-stealth/note-key/v1"
-DS_NOTE_TAG = b"pq-stealth/note-tag/v1"
-NOTE_TAG_BYTES = 8
-NOTE_MIN_BYTES = NOTE_TAG_BYTES + 1 + gcmsiv.TAG_BYTES
-# ERC-BBBB Section 3: an EIP-4844 blob, and a ciphertext 31 bytes per field element.
+# ERC-KKKK Section 7: an EIP-4844 blob, and a ciphertext 31 bytes per field element.
 FIELD_ELEMENTS_PER_BLOB = 4096
 BYTES_PER_FIELD_ELEMENT = 32
 BYTES_PER_BLOB = FIELD_ELEMENTS_PER_BLOB * BYTES_PER_FIELD_ELEMENT
@@ -111,18 +101,8 @@ PAYLOAD_BYTES_PER_FIELD_ELEMENT = 31
 BLS_MODULUS = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001
 VERSIONED_HASH_VERSION_KZG = 0x01
 BLOB_FORM_BYTES = 33 + 32 + 2
-# ERC-DDDD Sections 2 to 5, read off the prose.
-ENTRY_MARKER = 0x00
-ENTRY_VERSION = 0x01
-ENTRY_HEADER_BYTES = 2 + 32
-MAX_URI_BYTES = 256
-DESCRIPTOR_FORMAT = 0x01
-MAX_DESCRIPTOR_BYTES = 16384
-RECORD_SUITE, RECORD_KEYS, RECORD_DELIVERY = 0x01, 0x02, 0x03
-FIRST_SKIPPABLE = 0x80
-PROFILE_SAP, PROFILE_NOTES = 0x0005, 0x0100
-MECHANISM_BLOB = 0x0001
-META_ADDRESS_BYTES = 66 + EK_BYTES
+# ERC-KKKK Section 2: the options entry's two bits.
+OPTION_CHANNEL, OPTION_BLOB = 0x01, 0x02
 COUNTER_BYTES = 16
 # ERC-8441's schemeId 3 separator: the opening's payment secret (ERC-KKKK Section 4), V5-13 to
 # V5-16.
@@ -200,27 +180,6 @@ def not_a_fixture(cell: str) -> bool:
 
 def tier1(root: Path) -> dict:
     return json.loads((root / TIER1).read_text(encoding="utf-8"))
-
-
-def aead_selftest(aead: dict) -> tuple[int, list[str]]:
-    """tools/gcmsiv.py against every vendored RFC 8452 vector: the two derived keys, Seal, Open,
-    and Open refusing the result with its last byte flipped. (checks run, disagreements)."""
-    bad: list[str] = []
-    cases = aead.get("aes_256_gcm_siv", [])
-    for i, c in enumerate(cases):
-        key, nonce, aad, pt = (bytes.fromhex(c[f]) for f in ("key", "nonce", "aad", "plaintext"))
-        result = bytes.fromhex(c["result"])
-        where = f"RFC 8452 {c['section']} case {i}"
-        if gcmsiv.derive_keys(key, nonce) != (bytes.fromhex(c["auth_key"]),
-                                               bytes.fromhex(c["enc_key"])):
-            bad.append(f"{where}: derived keys")
-        if gcmsiv.seal(key, nonce, pt, aad) != result:
-            bad.append(f"{where}: Seal")
-        if gcmsiv.open_(key, nonce, result, aad) != pt:
-            bad.append(f"{where}: Open")
-        if gcmsiv.open_(key, nonce, result[:-1] + bytes([result[-1] ^ 1]), aad) is not None:
-            bad.append(f"{where}: Open accepted an altered tag")
-    return 4 * len(cases), bad
 
 
 def hx(b: bytes) -> str:
@@ -320,26 +279,20 @@ def channel_key(ss_ec: bytes, ss_pq: bytes, epk: bytes, ct: bytes, vpk: bytes, e
 
 
 def payment_secret(k: bytes, counter: int) -> bytes:
-    """ERC-WWWW Section 2: SHA256(DS_payment || k_pairwise || u128be(counter))."""
+    """ERC-WWWW Section 3: SHA256(DS_payment || k_pairwise || u128be(counter))."""
     return hashlib.sha256(DS_PAYMENT + k + u128be(counter)).digest()
 
 
-def stream_secret(label: bytes, k: bytes, counter: int) -> bytes:
-    """ERC-PPPP Section 4: s(L, i) = SHA256(L || k || u128be(i))."""
-    return hashlib.sha256(label + k + u128be(counter)).digest()
-
-
-def payment(k: bytes, counter: int, spending_pt,
-            label: bytes = DS_PAYMENT) -> tuple[bytes, bytes, bytes]:
-    """(ss_i, view_tag, address) of the payment at `counter` on the stream `label`."""
-    ss_i = stream_secret(label, k, counter)
+def payment(k: bytes, counter: int, spending_pt) -> tuple[bytes, bytes, bytes]:
+    """(ss_i, view_tag, address) of the memo at `counter`."""
+    ss_i = payment_secret(k, counter)
     stealth = vp.add(spending_pt, vp.mul(vp.h_of_ss(ss_i)[1]))
     return ss_i, vp.view_tag(ss_i), vp.address_of(stealth)
 
 
 def window_outcomes(k: bytes, spending_pt, lookahead: int, counters: list[int],
                     lies: frozenset[int] = frozenset()) -> list[str]:
-    """ERC-PPPP Section 6's window, run over memos at `counters`, written from the prose.
+    """ERC-WWWW Section 5's window, run over memos at `counters`, written from the prose.
 
     A scanner keeps the highest matched counter h (0 when the channel opens) and the counters
     it has matched in (h - L, h]. A memo matches at counter c >= 1 if h - L < c <= h + L, c is
@@ -381,58 +334,6 @@ def erc8441_payment(ss_ec: bytes, ss_pq: bytes, epk: bytes, ct: bytes, vpk: byte
     return ss3, vp.view_tag(ss3), address_of_ss(spending_pt, ss3)
 
 
-def memo_outcomes(k: bytes, label: bytes, payee_pt, lookahead: int,
-                  memos: list[tuple[bytes, bytes]]) -> list[str]:
-    """ERC-PPPP Section 6's window on the stream `label`, over (view tag, address) memos.
-
-    The same rule as `window_outcomes`, for memos given as bytes rather than as counters, so a
-    memo from another stream, or paying another key, can be offered to the window.
-    """
-    high, matched = 0, {0}
-    out = []
-    for tag, announced in memos:
-        hit = None
-        for cand in range(max(1, high - lookahead + 1), high + lookahead + 1):
-            if cand in matched:
-                continue
-            _, t2, a2 = payment(k, cand, payee_pt, label)
-            if t2 == tag and a2 == announced:
-                hit = cand
-                break
-        if hit is None:
-            out.append("skip")
-            continue
-        matched.add(hit)
-        high = max(high, hit)
-        matched = {m for m in matched if m > high - lookahead}
-        out.append(f"match at counter {hit}")
-    return out
-
-
-def reply_key_decision(keys: list[bytes]) -> bytes | None:
-    """ERC-WWWW Section 9, items 3 and 4, from the prose: the key reply memos may pay after
-    reply-key notes carrying `keys`, in order, or None."""
-    if not keys or any(key != keys[0] for key in keys):
-        return None
-    return keys[0]
-
-
-def note_key(s: bytes) -> bytes:
-    """ERC-NNNN Section 3."""
-    return hashlib.sha256(DS_NOTE_KEY + s).digest()
-
-
-def note_tag(s: bytes) -> bytes:
-    """ERC-NNNN Section 3."""
-    return hashlib.sha256(DS_NOTE_TAG + s).digest()[:NOTE_TAG_BYTES]
-
-
-def note(label: bytes, k: bytes, counter: int, kind: int, body: bytes) -> bytes:
-    """ERC-NNNN Section 4: note_tag || Seal(note_key, 0^12, type || body, "")."""
-    s = stream_secret(label, k, counter)
-    return note_tag(s) + gcmsiv.seal(note_key(s), bytes(12), bytes([kind]) + body)
-
-
 def is_point(b: bytes) -> bool:
     try:
         vp.decode_compressed(b)
@@ -442,17 +343,17 @@ def is_point(b: bytes) -> bool:
 
 
 def field_elements_per_ct() -> int:
-    """ERC-BBBB Section 3: ceil(1568 / 31) = 51."""
+    """ERC-KKKK Section 7: ceil(1568 / 31) = 51."""
     return -(-CT_BYTES // PAYLOAD_BYTES_PER_FIELD_ELEMENT)
 
 
 def max_index() -> int:
-    """ERC-BBBB Section 3: the last field element a ciphertext can start at."""
+    """ERC-KKKK Section 7: the last field element a ciphertext can start at."""
     return FIELD_ELEMENTS_PER_BLOB - field_elements_per_ct()
 
 
 def place(blob: bytearray, index: int, ct: bytes) -> None:
-    """ERC-BBBB Section 3, the sender: ct from field element `index`, 31 bytes into bytes 1 to
+    """ERC-KKKK Section 7, the sender: ct from field element `index`, 31 bytes into bytes 1 to
     31 of each, byte 0 zero, and the bytes after ct zero."""
     assert len(blob) == BYTES_PER_BLOB and len(ct) == CT_BYTES and 0 <= index <= max_index()
     for j in range(field_elements_per_ct()):
@@ -463,7 +364,7 @@ def place(blob: bytearray, index: int, ct: bytes) -> None:
 
 
 def ct_at(blob: bytes, index: int) -> bytes:
-    """ERC-BBBB Section 3, the scanner: bytes 1 to 31 of field elements index .. index + 50,
+    """ERC-KKKK Section 7, the scanner: bytes 1 to 31 of field elements index .. index + 50,
     concatenated, cut to 1568 bytes. Byte 0 and the bytes after ct are ignored."""
     assert len(blob) == BYTES_PER_BLOB and 0 <= index <= max_index()
     payload = b"".join(blob[BYTES_PER_FIELD_ELEMENT * (index + j) + 1:
@@ -473,7 +374,7 @@ def ct_at(blob: bytes, index: int) -> bytes:
 
 
 def blob_form_of(scheme_id: int, ephemeral_pub_key: bytes, metadata: bytes) -> dict:
-    """ERC-BBBB Sections 4 and 9, from the prose: which form a schemeId 3 announcement is.
+    """ERC-KKKK Sections 8 and 12, from the prose: which form a schemeId 3 announcement is.
 
     The calldata form is ERC-8441's 1601-byte epk || ct. The blob form is 67 bytes,
     epk || versioned_hash || u16be(index), with a valid compressed epk, a version byte of 0x01
@@ -491,180 +392,23 @@ def blob_form_of(scheme_id: int, ephemeral_pub_key: bytes, metadata: bytes) -> d
     return {"form": "skip"}
 
 
-def note_outcomes(k: bytes, label: bytes, lookahead: int, notes: list[bytes]) -> list[dict]:
-    """ERC-NNNN Section 5 with ERC-PPPP Section 6's window, from the prose.
-
-    A note matches at an unmatched counter c >= 1 with h - L < c <= h + L if it is at least 25
-    bytes, its first 8 bytes are note_tag(s(L, c)) and Open succeeds. A failed Open records
-    nothing. Types other than 0x01 and 0x02 are matched and not acted on, and a reply key
-    counts only on the forward stream and only as a valid compressed point.
-    """
-    high, matched = 0, {0}
-    out = []
-    for n in notes:
-        hit = None
-        if len(n) >= NOTE_MIN_BYTES:
-            for cand in range(max(1, high - lookahead + 1), high + lookahead + 1):
-                if cand in matched:
-                    continue
-                s = stream_secret(label, k, cand)
-                if note_tag(s) != n[:NOTE_TAG_BYTES]:
-                    continue
-                plaintext = gcmsiv.open_(note_key(s), bytes(12), n[NOTE_TAG_BYTES:])
-                if plaintext is None:
-                    continue
-                hit = (cand, plaintext)
-                break
-        if hit is None:
-            out.append({"outcome": "skip"})
-            continue
-        cand, plaintext = hit
-        matched.add(cand)
-        high = max(high, cand)
-        matched = {m for m in matched if m > high - lookahead}
-        kind, body = plaintext[0], plaintext[1:]
-        reply_key = (hx(body) if kind == 0x02 and label == DS_NOTE and is_point(body)
-                     else None)
-        out.append({"outcome": f"match at counter {cand}", "type": f"{kind:02x}",
-                    "body": hx(body), "type_known": kind in (0x01, 0x02),
-                    "reply_key": reply_key})
-    return out
+def options_read(entry: bytes) -> dict:
+    """ERC-KKKK Section 2, from the prose: what a schemeId 5 registry entry opts into. One byte
+    is read bit by bit, bits other than 0 and 1 ignored; any other length opts into nothing."""
+    if len(entry) != 1:
+        return {"channel": False, "blob": False}
+    return {"channel": bool(entry[0] & OPTION_CHANNEL), "blob": bool(entry[0] & OPTION_BLOB)}
 
 
-def record(kind: int, value: bytes) -> bytes:
-    """ERC-DDDD Section 3: type || u16be(len(value)) || value."""
-    return bytes([kind]) + len(value).to_bytes(2, "big") + value
-
-
-def suite(source: int, profile: int) -> bytes:
-    return record(RECORD_SUITE, source.to_bytes(2, "big") + profile.to_bytes(2, "big"))
-
-
-def keys_record(source: int, keys: bytes) -> bytes:
-    return record(RECORD_KEYS, source.to_bytes(2, "big") + keys)
-
-
-def delivery(source: int, mechanism: int) -> bytes:
-    return record(RECORD_DELIVERY, source.to_bytes(2, "big") + mechanism.to_bytes(2, "big"))
-
-
-def descriptor(records: list[bytes]) -> bytes:
-    """ERC-DDDD Section 3: the format byte, then the records in increasing byte order."""
-    return bytes([DESCRIPTOR_FORMAT]) + b"".join(sorted(records))
-
-
-def read_descriptor(b: bytes) -> tuple[str, list[tuple[int, bytes]]]:
-    """ERC-DDDD Sections 3 and 4, from the prose: ("ok", records), or ("malformed", []) or
-    ("unsupported", []). Each case in the vectors breaks one rule, so the order the checks
-    run in decides nothing."""
-    if not b:
-        return "malformed", []
-    if b[0] != DESCRIPTOR_FORMAT:
-        return "unsupported", []
-    if len(b) > MAX_DESCRIPTOR_BYTES:
-        return "malformed", []
-    out: list[tuple[int, bytes]] = []
-    previous = b""
-    sources_with_keys = set()
-    at = 1
-    while at < len(b):
-        if at + 3 > len(b):
-            return "malformed", []
-        kind, n = b[at], int.from_bytes(b[at + 1:at + 3], "big")
-        if at + 3 + n > len(b):
-            return "malformed", []
-        encoded, value = b[at:at + 3 + n], b[at + 3:at + 3 + n]
-        if encoded <= previous:
-            return "malformed", []
-        previous = encoded
-        at += 3 + n
-        source = int.from_bytes(value[:2], "big") if len(value) >= 2 else None
-        if kind in (RECORD_SUITE, RECORD_DELIVERY):
-            if len(value) != 4 or source in (0, 5) or int.from_bytes(value[2:], "big") == 0:
-                return "malformed", []
-        elif kind == RECORD_KEYS:
-            if len(value) < 3 or source in (0, 5) or source in sources_with_keys:
-                return "malformed", []
-            k = value[2:]
-            if source == 3 and not (len(k) == META_ADDRESS_BYTES and is_point(k[:33])
-                                    and is_point(k[33:66])):
-                return "malformed", []
-            sources_with_keys.add(source)
-        elif kind < FIRST_SKIPPABLE:
-            return "unsupported", []
-        out.append((kind, value))
-    return "ok", out
-
-
-def read_entry(e: bytes) -> dict:
-    """ERC-DDDD Section 2 with ERC-WWWW Section 3, from the prose: which form a schemeId 5
-    entry is."""
-    if not e:
-        return {"form": "malformed"}
-    if e[0] != ENTRY_MARKER:
-        return ({"form": "list", "bases": list(e)} if entry_decision(e, 3)[0]
-                else {"form": "malformed"})
-    if len(e) < 2:
-        return {"form": "malformed"}
-    if e[1] != ENTRY_VERSION:
-        return {"form": "unsupported"}
-    uri = e[ENTRY_HEADER_BYTES:]
-    if (len(e) < ENTRY_HEADER_BYTES or len(uri) > MAX_URI_BYTES
-            or any(not 0x21 <= c <= 0x7e for c in uri)):
-        return {"form": "malformed"}
-    return {"form": "descriptor", "commitment": hx(e[2:ENTRY_HEADER_BYTES]),
-            "uri": uri.decode("ascii")}
-
-
-def descriptor_entry(d: bytes, uri: str = "") -> bytes:
-    return bytes([ENTRY_MARKER, ENTRY_VERSION]) + hashlib.sha256(d).digest() + uri.encode()
-
-
-def sender_reads(entry: bytes, copies: list[bytes]) -> dict:
-    """ERC-DDDD Section 6, from the prose: what a sender may do for channels of key source 3.
-    A list-form entry reads as SUITE(b, 5) for each base b; a descriptor-form entry as the
-    first copy whose SHA-256 is its commitment. Anything else reads as no entry: no memo, no
-    note, the calldata form, and the keys from the schemeId 3 registration."""
-    nothing = {"memos": False, "notes": False, "blob_form": False,
-               "keys_from": "the schemeId 3 registration"}
-    form = read_entry(entry)
-    if form["form"] == "list":
-        records = [(RECORD_SUITE, b.to_bytes(2, "big") + PROFILE_SAP.to_bytes(2, "big"))
-                   for b in form["bases"]]
-        outcome = "list form"
-    elif form["form"] == "descriptor":
-        committed = [c for c in copies if hx(hashlib.sha256(c).digest()) == form["commitment"]]
-        if not committed:
-            return {"outcome": "not committed: as if no entry", **nothing}
-        verdict, records = read_descriptor(committed[0])
-        if verdict != "ok":
-            return {"outcome": f"{verdict}: as if no entry", **nothing}
-        outcome = "descriptor form"
-    else:
-        return {"outcome": f"{form['form']}: as if no entry", **nothing}
-    has = set(records)
-
-    def pair(kind: int, a: int, b: int) -> tuple[int, bytes]:
-        return kind, a.to_bytes(2, "big") + b.to_bytes(2, "big")
-
-    keys = [v[2:] for kind, v in records if kind == RECORD_KEYS and v[:2] == b"\x00\x03"]
-    return {"outcome": outcome,
-            "memos": pair(RECORD_SUITE, 3, PROFILE_SAP) in has,
-            "notes": pair(RECORD_SUITE, 3, PROFILE_NOTES) in has,
-            "blob_form": pair(RECORD_DELIVERY, 3, MECHANISM_BLOB) in has,
-            "keys_from": "the descriptor" if keys else "the schemeId 3 registration"}
-
-
-def entry_decision(entry: bytes, base: int) -> tuple[bool, bool]:
-    """ERC-WWWW Section 3, from the prose: (well formed, memos on a channel opened under `base`)."""
-    well_formed = (len(entry) > 0
-                   and all(a < b for a, b in zip(entry, entry[1:]))
-                   and not any(b in (0, 5) for b in entry))
-    return well_formed, well_formed and base in entry
+def options_entry(options: dict) -> bytes | None:
+    """ERC-KKKK Section 2, from the prose: the entry a registrant writes, or None when it opts
+    into nothing, which is not registered."""
+    byte = (OPTION_CHANNEL if options["channel"] else 0) | (OPTION_BLOB if options["blob"] else 0)
+    return bytes([byte]) if byte else None
 
 
 def channel_rows(t1: dict) -> dict[str, dict]:
-    """Every row of Sections 2 to 7: each starts from V5-12's key, V5-14's opening or
+    """Every row of Sections 2 to 5: each starts from V5-12's key, V5-14's opening or
     V5-10's meta-address."""
     v: dict[str, dict] = {}
     en = t1["encapsulation"][0]
@@ -705,8 +449,8 @@ def channel_rows(t1: dict) -> dict[str, dict]:
     assert k == channel_key(ss_ec, ss_pq, epk, ct, viewing_pk_ec, ek)
 
     # ----------------------------------------------------------------------------------
-    # V5-01..V5-09 -- the channel and its memos (ERC-PPPP; ERC-WWWW Sections 2 to 7), from V5-12's
-    # key. No KEM below this.
+    # V5-01..V5-08 -- schemeId 5 memos (ERC-WWWW Sections 1 to 5), from V5-12's key. No KEM
+    # below this: any 32-byte key would do, and V5-12's is used so every row shares one.
     # ----------------------------------------------------------------------------------
     big = 2**64
     counters = (1, 2, big)
@@ -747,9 +491,9 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                   "wrong": {"memo_at_counter_0": {"stealthAddress": hx(addr0),
                                                   "metadata": hx(tag0)},
                             "counter_on_the_wire": hx(tag1) + hx(u128be(1)),
-                            "note": "starting memos at counter 0, which no scanner tries: the "
-                                    "payment that opened the channel belongs to its base "
-                                    "scheme, and counter 0 is never a memo. Or publishing the "
+                            "note": "starting memos at counter 0, which no scanner tries: a "
+                                    "key that came from a payment already has that payment, "
+                                    "and counter 0 is never a memo. Or publishing the "
                                     "counter, which tells every observer each payment's index "
                                     "and a channel's age"}}
 
@@ -822,8 +566,8 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                   "wrong": {"note": "raising, or propagating a library exception: anyone can "
                                     "call announce() with any bytes. Or reading a "
                                     f"{n_open}-byte ephemeralPubKey under schemeId 5 as an "
-                                    "opening: an opening is a payment under its base scheme "
-                                    "and carries that scheme's schemeId"}}
+                                    "opening: an ERC-8441 opening is a schemeId 3 payment "
+                                    "and carries schemeId 3"}}
 
     token_block = (bytes.fromhex("eeeeeeee") + bytes.fromhex("ee" * 20)
                    + (10**18).to_bytes(32, "big"))
@@ -859,7 +603,7 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                   "given": {"k_pairwise": hx(k), "spending_pk": hx(spending_pk),
                             "SCAN_LOOKAHEAD": lookahead,
                             "state": "V5-12's channel just opened: h = 0, and counter 0 "
-                                     "counts as matched, since it belongs to the opening",
+                                     "counts as matched, since memos start at counter 1",
                             "memos_in_order": window_memos},
                   "expect": {"outcomes": outcomes,
                              "why": ["21 > 0 + 20", "first memo inside the window",
@@ -888,30 +632,40 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                                     "counter tried: a scanner with 100 channels and a window "
                                     "of 40 counters would match most foreign memos"}}
 
-    entries = {"only_3": "03", "1_and_3": "0103", "only_1": "01", "empty": "",
-               "zero": "00", "repeated": "0303", "decreasing": "0301", "lists_5": "0305"}
-    decisions = {name: entry_decision(bytes.fromhex(e), 3) for name, e in entries.items()}
-    assert [name for name, (_, memo) in decisions.items() if memo] == ["only_3", "1_and_3"]
-    v["V5-09"] = {"claim": "the schemeId 5 registry entry is a non-empty, strictly increasing "
-                           "list of one-byte base schemeIds, none of them 0 or 5, and a sender "
-                           "sends memos on a channel only if the entry lists the channel's "
-                           "base scheme",
+    # V5-09 is ERC-KKKK Section 2's options entry, and ships in Section4 with the channel option.
+    entries = {"channel": "01", "blob": "02", "both": "03", "high_bit_set": "83",
+               "only_reserved_bits": "fc", "zero": "00", "empty": "", "two_bytes": "0300",
+               "leading_zero": "0003"}
+    reads = {name: options_read(bytes.fromhex(e)) for name, e in entries.items()}
+    registered = {name: (hx(options_entry(r)) if options_entry(r) else "none")
+                  for name, r in reads.items()}
+    assert registered == {"channel": "01", "blob": "02", "both": "03", "high_bit_set": "03",
+                          "only_reserved_bits": "none", "zero": "none", "empty": "none",
+                          "two_bytes": "none", "leading_zero": "none"}, registered
+    v["V5-09"] = {"claim": "the schemeId 5 registry entry is one byte of options: bit 0 opens a "
+                           "channel from every schemeId 3 payment, bit 1 reads schemeId 3 "
+                           "payments in the blob form, other bits are ignored, and an entry "
+                           "of any other length opts into nothing",
                   "given": {"entries": entries,
-                            "base_scheme": 3,
-                            "channel_is": "opened by a schemeId 3 payment (ERC-KKKK)"},
-                  "expect": {"well_formed": {name: wf for name, (wf, _) in decisions.items()},
-                             "memos": {name: memo for name, (_, memo) in decisions.items()}},
-                  "wrong": {"note": "sending memos to a recipient whose entry does not list "
-                                    "the base scheme, whose scanner need not have opened the "
-                                    "channel, so the memos are lost; or reading a malformed "
-                                    "entry leniently -- sorting it, dropping the repeat -- "
-                                    "which two wallets would then read differently. An empty "
-                                    "entry is ERC-6538's unregistered"}}
+                            "registered_is": "the entry a registrant would write for what "
+                                             "each entry reads as, or none when that is "
+                                             "nothing"},
+                  "expect": {"channel": {name: r["channel"] for name, r in reads.items()},
+                             "blob": {name: r["blob"] for name, r in reads.items()},
+                             "registered": registered},
+                  "wrong": {"note": "reading a set reserved bit as a reason to ignore the "
+                                    "entry, which a later option would then turn off for every "
+                                    "older sender; reading the first byte of a longer entry, "
+                                    "which two wallets would then read differently; or "
+                                    "sending memos or the blob form to a recipient whose "
+                                    "entry does not set the bit, whose scanner does not look "
+                                    "for them, so the payment is lost. An empty entry is "
+                                    "ERC-6538's unregistered"}}
 
     # ----------------------------------------------------------------------------------
-    # V5-10..V5-16 -- the schemeId 3 key source (ERC-KKKK).
+    # V5-10..V5-16 -- a channel from a schemeId 3 payment (ERC-KKKK Sections 3 to 6).
     # ----------------------------------------------------------------------------------
-    v["V5-10"] = {"claim": "the schemeId 3 profile's recipient keys are ERC-8441's, and key "
+    v["V5-10"] = {"claim": "the channel option's recipient keys are ERC-8441's, and key "
                            "generation is deterministic in the seed -- the same 128 bytes "
                            "produce the same three outputs",
                   "given": {"keygen_seed": hx(keygen_seed),
@@ -1119,7 +873,7 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                                     "channel for every schemeId 3 payment anyone publishes. "
                                     "Raising on the mismatch is the other error: announce() is "
                                     "permissionless, so an error path there is a scanner "
-                                    "denial of service (ERC-WWWW Section 8)"}}
+                                    "denial of service (ERC-KKKK Section 12)"}}
 
     v["V5-16"] = {"claim": "a replayed opening opens one channel and reports no second "
                            "payment, and re-delivers the channel to a scanner that missed the "
@@ -1155,13 +909,14 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                                     "missed it with no way to get its channel back"}}
 
     # ----------------------------------------------------------------------------------
-    # VB-01..VB-05 -- blob delivery (ERC-BBBB), V5-14's opening with its ct in a blob. The
+    # VB-01..VB-05 -- the blob option (ERC-KKKK Sections 7 to 11), V5-14's opening with its ct
+    # in a blob. The
     # versioned hash is a placeholder: no KZG arithmetic here, and none in the reference.
     # ----------------------------------------------------------------------------------
     vh = (bytes([VERSIONED_HASH_VERSION_KZG])
-          + hashlib.sha256(b"ERC-BBBB test vectors: a placeholder, not a KZG commitment")
+          + hashlib.sha256(b"ERC-KKKK test vectors: a placeholder, not a KZG commitment")
           .digest()[1:])
-    vh_is = ("a placeholder, 0x01 || SHA256(\"ERC-BBBB test vectors: a placeholder, not a KZG "
+    vh_is = ("a placeholder, 0x01 || SHA256(\"ERC-KKKK test vectors: a placeholder, not a KZG "
              "commitment\")[1..32]: not the versioned hash of VB-01's blob, whose KZG "
              "commitment these rows do not compute")
     fe_per_ct = field_elements_per_ct()
@@ -1459,498 +1214,15 @@ def channel_rows(t1: dict) -> dict[str, dict]:
                                     "who sends wrong data first cancel the recovery; or "
                                     "reporting the payment again when the calldata form and "
                                     "the delivered data both arrive"}}
-
-    # ----------------------------------------------------------------------------------
-    # V5-17..V5-19 -- the reply stream (ERC-WWWW Section 9), from V5-12's key and an
-    # initiator's reply key. No KEM.
-    # ----------------------------------------------------------------------------------
-    reply_seed = bytes([0x61]) * 32
-    reply_k = int.from_bytes(reply_seed, "big")
-    reply_pt = vp.mul(reply_k)
-    reply_pk = vp.encode_compressed(reply_pt)
-    reply_memos = []
-    for i in (1, 2, 3):
-        ss_r, t, a = payment(k, i, reply_pt, DS_PAYMENT_REPLY)
-        reply_memos.append({"counter": i, "ss": hx(ss_r), "stealthAddress": hx(a),
-                            "ephemeralPubKey": "", "metadata": hx(t)})
-    ss_r1, tag_r1, addr_r1 = payment(k, 1, reply_pt, DS_PAYMENT_REPLY)
-    assert ss_r1 == stream_secret(DS_PAYMENT_REPLY, k, 1) != payment_secret(k, 1)
-    reply_stealth_sk = (reply_k + vp.h_of_ss(ss_r1)[1]) % vp.N
-    assert vp.address_of(vp.mul(reply_stealth_sk)) == addr_r1
-    _, _, addr_payment_label = payment(k, 1, reply_pt)
-    _, _, addr_responders_key = payment(k, 1, spending_pt, DS_PAYMENT_REPLY)
-    v["V5-17"] = {"claim": "a reply memo is a memo on the stream "
-                           "\"pq-stealth/pairwise-payment-reply/v1\" paying the initiator's "
-                           "reply_pk, and its stealth key is (reply_sk + H(ss_i)) mod n",
-                  "given": {"k_pairwise": hx(k), "reply_sk": hx(reply_seed),
-                            "reply_pk": hx(reply_pk),
-                            "inputs_are": "V5-12's channel key, and a reply key the initiator "
-                                          "sent in ERC-NNNN VN-03's note",
-                            "counters": [1, 2, 3]},
-                  "expect": {"memos": reply_memos,
-                             "stealth_sk_at_counter_1": f"{reply_stealth_sk:064x}"},
-                  "wrong": {"payment_label_address_at_counter_1": hx(addr_payment_label),
-                            "responders_key_address_at_counter_1": hx(addr_responders_key),
-                            "note": "each is an address the initiator's reply window never "
-                                    "derives: the payment stream's label, which also gives "
-                                    "the reply memo at counter i the forward memo's secret; "
-                                    "or the responder's own spending_pk, which pays the "
-                                    "responder"}}
-
-    _, tag_f1, addr_f1 = payment(k, 1, spending_pt)
-    _, tag_x1, addr_x1 = payment(k, 1, reply_pt)
-    offered = {"reply_memo_at_counter_1": (tag_r1, addr_r1),
-               "payment_memo_at_counter_1": (tag_f1, addr_f1),
-               "reply_pk_under_the_payment_label": (tag_x1, addr_x1)}
-    initiator_sees = memo_outcomes(k, DS_PAYMENT_REPLY, reply_pt, lookahead,
-                                   list(offered.values()))
-    responder_sees = memo_outcomes(k, DS_PAYMENT, spending_pt, lookahead,
-                                   list(offered.values()))
-    assert initiator_sees == ["match at counter 1", "skip", "skip"], initiator_sees
-    assert responder_sees == ["skip", "match at counter 1", "skip"], responder_sees
-    v["V5-18"] = {"claim": "the payment and reply streams are separate: the initiator's reply "
-                           "window matches reply memos only, and the responder's payment "
-                           "window payment memos only",
-                  "given": {"k_pairwise": hx(k), "spending_pk": hx(spending_pk),
-                            "reply_pk": hx(reply_pk), "SCAN_LOOKAHEAD": lookahead,
-                            "state": "both windows just opened, h = 0",
-                            "memos_in_order": [{"name": name, "stealthAddress": hx(a),
-                                                "metadata": hx(t)}
-                                               for name, (t, a) in offered.items()]},
-                  "expect": {"initiator_reply_window": dict(zip(offered, initiator_sees)),
-                             "responder_payment_window": dict(zip(offered, responder_sees))},
-                  "wrong": {"note": "one label for both directions, which gives a payment and "
-                                    "a reply memo at the same counter one secret (ERC-PPPP "
-                                    "Section 4); or the initiator scanning its reply key under "
-                                    "the payment label, which finds no conforming reply memo"}}
-
-    other_seed = bytes([0x62]) * 32
-    other_pk = vp.encode_compressed(vp.mul(int.from_bytes(other_seed, "big")))
-    received = {"none": [], "one": [reply_pk], "repeated": [reply_pk, reply_pk],
-                "conflicting": [reply_pk, other_pk],
-                "conflict_then_the_first_again": [reply_pk, other_pk, reply_pk]}
-    decided = {name: reply_key_decision(keys) for name, keys in received.items()}
-    assert decided == {"none": None, "one": reply_pk, "repeated": reply_pk,
-                       "conflicting": None, "conflict_then_the_first_again": None}
-    v["V5-19"] = {"claim": "a responder sends reply memos only once it has matched a reply-key "
-                           "note, and never on a channel whose reply-key notes carried "
-                           "different keys",
-                  "given": {"key_A": hx(reply_pk), "key_A_is": "V5-17's reply_pk",
-                            "key_B": hx(other_pk), "key_B_sk": hx(other_seed),
-                            "reply_keys_matched_in_order": {
-                                name: [hx(key) for key in keys]
-                                for name, keys in received.items()}},
-                  "expect": {"reply_memos_pay": {name: hx(key) if key else None
-                                                 for name, key in decided.items()},
-                             "null_means": "no reply memo may be sent on the channel"},
-                  "wrong": {"latest_key_wins": {"conflicting": hx(other_pk),
-                                                "conflict_then_the_first_again": hx(reply_pk)},
-                            "first_key_wins": {"conflicting": hx(reply_pk),
-                                               "conflict_then_the_first_again": hx(reply_pk)},
-                            "note": "following the latest key lets anyone else who holds the "
-                                    "channel key, such as a holder of the responder's "
-                                    "tracking key under ERC-KKKK, redirect the replies; "
-                                    "keeping the first key ignores the evidence that the "
-                                    "channel key is no longer the two parties' alone"}}
-
-    # ----------------------------------------------------------------------------------
-    # VN-01..VN-07 -- encrypted notes (ERC-NNNN), from V5-12's key. The AEAD is
-    # tools/gcmsiv.py, checked against RFC 8452's vectors by test-gen-vectors.py.
-    # ----------------------------------------------------------------------------------
-    note_labels = {"forward": DS_NOTE, "reply": DS_NOTE_REPLY}
-    by_stream = {name: {str(i): {"s": hx(stream_secret(label, k, i)),
-                                 "note_key": hx(note_key(stream_secret(label, k, i))),
-                                 "note_tag": hx(note_tag(stream_secret(label, k, i)))}
-                        for i in (1, 2)}
-                 for name, label in note_labels.items()}
-    s_f1 = stream_secret(DS_NOTE, k, 1)
-    assert len({s_f1, stream_secret(DS_NOTE_REPLY, k, 1), payment_secret(k, 1),
-                stream_secret(DS_PAYMENT_REPLY, k, 1)}) == 4
-    v["VN-01"] = {"claim": "s = SHA256(label || k_pairwise || u128be(i)) under each note "
-                           "stream's label, note_key = SHA256(\"pq-stealth/note-key/v1\" || s) "
-                           "and note_tag = SHA256(\"pq-stealth/note-tag/v1\" || s)[0..8]",
-                  "given": {"k_pairwise": hx(k), "k_pairwise_from": "ERC-KKKK V5-12",
-                            "labels": {name: label.decode()
-                                       for name, label in note_labels.items()},
-                            "counters": [1, 2]},
-                  "expect": {"by_stream_and_counter": by_stream},
-                  "wrong": {"payment_label_secret_at_counter_1": hx(payment_secret(k, 1)),
-                            "note_tag_cut_from_note_key": hx(note_key(s_f1)[:NOTE_TAG_BYTES]),
-                            "s_as_note_key": hx(s_f1),
-                            "note": "the payment stream's secret, which a note would then "
-                                    "share with the memo at the same counter; a tag cut from "
-                                    "the key, which publishes 64 bits of it; or s used as the "
-                                    "key directly, which leaves no separation between the "
-                                    "tag's hash and the key"}}
-
-    body = b"invoice 42"
-    nk1, nt1 = note_key(s_f1), note_tag(s_f1)
-    plaintext = bytes([0x01]) + body
-    sealed = gcmsiv.seal(nk1, bytes(12), plaintext)
-    data_note = nt1 + sealed
-    assert data_note == note(DS_NOTE, k, 1, 0x01, body)
-    assert len(data_note) == len(body) + NOTE_MIN_BYTES
-    auth_key, enc_key = gcmsiv.derive_keys(nk1, bytes(12))
-    v["VN-02"] = {"claim": "a note is note_tag || Seal(note_key, 0^12, type || body, \"\") "
-                           "under AEAD_AES_256_GCM_SIV: the nonce twelve zero bytes, the "
-                           "associated data empty, and the type inside the ciphertext",
-                  "given": {"k_pairwise": hx(k), "stream": "forward", "counter": 1,
-                            "type": "01", "body": hx(body), "body_ascii": body.decode()},
-                  "expect": {"s": hx(s_f1), "note_key": hx(nk1), "note_tag": hx(nt1),
-                             "plaintext": hx(plaintext),
-                             "rfc8452_intermediates": {
-                                 "message_authentication_key": hx(auth_key),
-                                 "message_encryption_key": hx(enc_key),
-                                 "tag": hx(sealed[-gcmsiv.TAG_BYTES:])},
-                             "note": hx(data_note), "note_bytes": len(data_note)},
-                  "wrong": {"counter_as_nonce": hx(
-                                nt1 + gcmsiv.seal(nk1, (1).to_bytes(12, "big"), plaintext)),
-                            "note_tag_as_associated_data": hx(
-                                nt1 + gcmsiv.seal(nk1, bytes(12), plaintext, nt1)),
-                            "type_outside_the_ciphertext": hx(
-                                nt1 + bytes([0x01]) + gcmsiv.seal(nk1, bytes(12), body)),
-                            "note": "each carries the right note tag and fails Open at a "
-                                    "conforming scanner, so the note is lost without an "
-                                    "error; and a type in the clear tells observers what a "
-                                    "note is"}}
-
-    s_f2 = stream_secret(DS_NOTE, k, 2)
-    key_note = note(DS_NOTE, k, 2, 0x02, reply_pk)
-    read = note_outcomes(k, DS_NOTE, lookahead, [data_note, key_note])
-    assert [r["outcome"] for r in read] == ["match at counter 1", "match at counter 2"]
-    assert read[1]["reply_key"] == hx(reply_pk) and read[0]["reply_key"] is None
-    v["VN-03"] = {"claim": "a reply-key note is type 02 with the 33-byte compressed reply_pk as "
-                           "its body, on the forward stream, and the responder takes reply_pk "
-                           "from it",
-                  "given": {"k_pairwise": hx(k), "stream": "forward", "counter": 2,
-                            "type": "02", "reply_pk": hx(reply_pk),
-                            "reply_pk_is": "ERC-WWWW V5-17's",
-                            "sent_after": "VN-02's data note, at counter 1"},
-                  "expect": {"note_tag": hx(note_tag(s_f2)), "note": hx(key_note),
-                             "note_bytes": len(key_note),
-                             "responder_reads": read,
-                             "reply_memos_pay": hx(reply_pk)},
-                  "wrong": {"uncompressed_key_body": hx(note(
-                                DS_NOTE, k, 2, 0x02, vp.encode_uncompressed(reply_pt))),
-                            "note": "a 65-byte uncompressed key, which a conforming responder "
-                                    "matches and takes no key from, so no reply memo is ever "
-                                    "sent"}}
-
-    sent_at = [2, 1, 1, 23, 22, 23]
-    window_notes = [note(DS_NOTE, k, c, 0x01, f"note {c}".encode()) for c in sent_at]
-    read = note_outcomes(k, DS_NOTE, lookahead, window_notes)
-    assert [r["outcome"] for r in read] == [
-        "match at counter 2", "match at counter 1", "skip", "skip", "match at counter 22",
-        "match at counter 23"], read
-    v["VN-04"] = {"claim": "notes use the channel's window: any order inside it, a replay "
-                           "matches once, and a note past h + SCAN_LOOKAHEAD waits until the "
-                           "window reaches it",
-                  "given": {"k_pairwise": hx(k), "stream": "forward",
-                            "SCAN_LOOKAHEAD": lookahead, "state": "just opened, h = 0",
-                            "notes_in_order": [{"sent_at_counter": c, "note": hx(n)}
-                                               for c, n in zip(sent_at, window_notes)],
-                            "bodies_are": "type 01, \"note <counter>\" in ASCII"},
-                  "expect": {"outcomes": [r["outcome"] for r in read],
-                             "why": ["inside (0, 20]", "below h = 2, unmatched",
-                                     "a replay of a matched counter", "23 > 2 + 20",
-                                     "inside (2, 22]", "now inside (22, 42]"]},
-                  "wrong": {"note": "trying only counters above h, which loses a note "
-                                    "delivered out of order; or matching a replayed note "
-                                    "again, which reports one message twice"}}
-
-    altered = {"ciphertext_byte_flipped": nt1 + bytes([sealed[0] ^ 1]) + sealed[1:],
-               "aead_tag_byte_flipped": data_note[:-1] + bytes([data_note[-1] ^ 1]),
-               "one_byte_short": data_note[:-1],
-               "tag_with_zero_ciphertext": nt1 + bytes(len(sealed))}
-    read = note_outcomes(k, DS_NOTE, lookahead, [*altered.values(), data_note])
-    assert [r["outcome"] for r in read] == ["skip"] * 4 + ["match at counter 1"], read
-    v["VN-05"] = {"claim": "the AEAD decides: a note whose note tag matches and whose Open "
-                           "fails is a skip, and its counter is not recorded",
-                  "given": {"k_pairwise": hx(k), "stream": "forward",
-                            "state": "just opened, h = 0",
-                            "notes_in_order": [{"name": name, "note": hx(n)}
-                                               for name, n in [*altered.items(),
-                                                               ("genuine", data_note)]],
-                            "genuine_is": "VN-02's note; each altered note carries its tag"},
-                  "expect": {"outcomes": dict(zip([*altered, "genuine"],
-                                                  [r["outcome"] for r in read]))},
-                  "wrong": {"note": "accepting on the 8-byte note tag, which reports four "
-                                    "notes the channel's other party never sent; or "
-                                    "recording the counter on a tag match, which turns the "
-                                    "genuine note that follows into a skip"}}
-
-    same = b"same body"
-    fwd_note = note(DS_NOTE, k, 1, 0x01, same)
-    back_note = note(DS_NOTE_REPLY, k, 1, 0x01, same)
-    responder_reads = note_outcomes(k, DS_NOTE, lookahead, [back_note, fwd_note])
-    initiator_reads = note_outcomes(k, DS_NOTE_REPLY, lookahead, [fwd_note, back_note])
-    assert [r["outcome"] for r in responder_reads] == ["skip", "match at counter 1"]
-    assert [r["outcome"] for r in initiator_reads] == ["skip", "match at counter 1"]
-    v["VN-06"] = {"claim": "each direction has its own stream: a note on one never matches the "
-                           "other's window",
-                  "given": {"k_pairwise": hx(k), "counter": 1, "type": "01",
-                            "body": hx(same),
-                            "initiator_note": hx(fwd_note), "responder_note": hx(back_note),
-                            "state": "both windows just opened, h = 0"},
-                  "expect": {"responder_forward_window": {
-                                 "responder_note": responder_reads[0]["outcome"],
-                                 "initiator_note": responder_reads[1]["outcome"]},
-                             "initiator_reply_window": {
-                                 "initiator_note": initiator_reads[0]["outcome"],
-                                 "responder_note": initiator_reads[1]["outcome"]}},
-                  "wrong": {"one_label_responder_note": hx(note(DS_NOTE, k, 1, 0x01, same)),
-                            "note": "one label for both directions: the responder's note at "
-                                    "counter 1 is then byte-identical to the initiator's, "
-                                    "since both use one key and the fixed nonce, and each "
-                                    "party's own notes match its own window"}}
-
-    reserved_note = note(DS_NOTE, k, 1, 0x00, b"")
-    assert len(reserved_note) == NOTE_MIN_BYTES
-    off_curve = bytes([0x02]) + b"\xff" * 32
-    assert not is_point(off_curve) and not is_point(reply_pk[:32] + b"\x00")
-    forward_cases = {"24_bytes": reserved_note[:-1],
-                     "type_00": reserved_note,
-                     "type_07": note(DS_NOTE, k, 2, 0x07, b"later"),
-                     "reply_key_off_curve": note(DS_NOTE, k, 3, 0x02, off_curve),
-                     "reply_key_32_bytes": note(DS_NOTE, k, 4, 0x02, reply_pk[:32])}
-    reply_case = note(DS_NOTE_REPLY, k, 1, 0x02, reply_pk)
-    read_forward = note_outcomes(k, DS_NOTE, lookahead, list(forward_cases.values()))
-    read_reply = note_outcomes(k, DS_NOTE_REPLY, lookahead, [reply_case])
-    assert [r["outcome"] for r in read_forward] == [
-        "skip", "match at counter 1", "match at counter 2", "match at counter 3",
-        "match at counter 4"], read_forward
-    assert all(r.get("reply_key") is None for r in read_forward + read_reply)
-    assert read_reply[0]["outcome"] == "match at counter 1"
-    v["VN-07"] = {"claim": "a note shorter than 25 bytes is a skip; an unknown or reserved "
-                           "type is matched and not acted on; and a reply-key note carries no "
-                           "key if its body is not a valid compressed point or it is on the "
-                           "reply stream",
-                  "given": {"k_pairwise": hx(k), "state": "both windows just opened, h = 0",
-                            "forward_notes_in_order": [{"name": name, "note": hx(n)}
-                                                       for name, n in forward_cases.items()],
-                            "reply_stream_note": hx(reply_case),
-                            "reply_stream_note_is": "type 02 carrying V5-17's reply_pk, "
-                                                    "sent by the responder",
-                            "known_types": ["01", "02"]},
-                  "expect": {"forward_window": dict(zip(forward_cases, read_forward)),
-                             "reply_window": {"reply_stream_note": read_reply[0]},
-                             "fields_are": "type_known: whether the type is one this ERC "
-                                           "defines for acting on (01 or 02); reply_key: the "
-                                           "key the note carries, or null"},
-                  "wrong": {"note": "raising on a short note, which anyone can deliver; "
-                                    "refusing to record an unknown type's counter, which "
-                                    "leaves it in the window to be matched again; or taking a "
-                                    "reply key from a malformed body or from the responder"}}
-
-    # ----------------------------------------------------------------------------------
-    # VD-01..VD-04 -- channel descriptors (ERC-DDDD), with V5-10's meta-address as the keys.
-    # ----------------------------------------------------------------------------------
-    r_suite, r_keys, r_blob = suite(3, PROFILE_SAP), keys_record(3, meta), delivery(3, MECHANISM_BLOB)
-    given_order = [r_blob, r_keys, r_suite]
-    d_full = descriptor(given_order)
-    assert d_full == bytes([DESCRIPTOR_FORMAT]) + r_suite + r_keys + r_blob
-    assert read_descriptor(d_full) == ("ok", [(RECORD_SUITE, bytes.fromhex("00030005")),
-                                              (RECORD_KEYS, b"\x00\x03" + meta),
-                                              (RECORD_DELIVERY, bytes.fromhex("00030001"))])
-    c_full = hashlib.sha256(d_full).digest()
-    uri_example = "https://example.org/pq-stealth/d1"
-    entry_bare = descriptor_entry(d_full)
-    entry_uri = descriptor_entry(d_full, uri_example)
-    assert len(entry_bare) == ENTRY_HEADER_BYTES and entry_uri[ENTRY_HEADER_BYTES:] == uri_example.encode()
-    little = r_suite[:1] + (4).to_bytes(2, "little") + r_suite[3:]
-    v["VD-01"] = {"claim": "a descriptor is the format byte 01 and its records, each type || "
-                           "u16be(length) || value, in increasing byte order; the entry is "
-                           "00 || 01 || SHA256(descriptor) || uri",
-                  "given": {"records_in_any_order": [
-                                {"type": "DELIVERY", "source": 3, "mechanism": MECHANISM_BLOB},
-                                {"type": "KEYS", "source": 3, "keys": hx(meta),
-                                 "keys_are": "V5-10's meta-address"},
-                                {"type": "SUITE", "source": 3, "profile": PROFILE_SAP}],
-                            "uri": uri_example},
-                  "expect": {"descriptor": hx(d_full), "descriptor_bytes": len(d_full),
-                             "record_order": ["SUITE", "KEYS", "DELIVERY"],
-                             "records": [hx(r_suite), hx(r_keys), hx(r_blob)],
-                             "commitment": hx(c_full),
-                             "entry_without_uri": hx(entry_bare),
-                             "entry_without_uri_bytes": len(entry_bare),
-                             "entry": hx(entry_uri), "entry_bytes": len(entry_uri)},
-                  "wrong": {"records_as_given": hx(hashlib.sha256(
-                                bytes([DESCRIPTOR_FORMAT]) + b"".join(given_order)).digest()),
-                            "length_little_endian": hx(little),
-                            "commitment_without_format_byte": hx(hashlib.sha256(
-                                d_full[1:]).digest()),
-                            "note": "each a different commitment or record for the same "
-                                    "content: a reader refuses records out of order, so "
-                                    "two recipients listing the same records must encode "
-                                    "them one way, and the commitment covers the format "
-                                    "byte"}}
-
-    def entry_case(name: str, e: bytes) -> tuple[dict, dict]:
-        return ({"name": name, "entry": hx(e)},
-                {"name": name, **read_entry(e),
-                 "list_reader_well_formed": entry_decision(e, 3)[0]})
-
-    entry_cases = [entry_case(*c) for c in [
-        ("list, 3", b"\x03"),
-        ("list, 1 and 3", b"\x01\x03"),
-        ("descriptor, no uri", entry_bare),
-        ("descriptor, uri", entry_uri),
-        ("descriptor, uri of 256 bytes", entry_bare + b"a" * MAX_URI_BYTES),
-        ("descriptor, uri of 257 bytes", entry_bare + b"a" * (MAX_URI_BYTES + 1)),
-        ("descriptor, uri with a space", entry_bare + b"a b"),
-        ("descriptor, uri with 0x7f", entry_bare + b"a\x7f"),
-        ("descriptor, uri with 0xe9", entry_bare + b"caf\xe9"),
-        ("33 bytes", entry_bare[:33]),
-        ("00 alone", b"\x00"),
-        ("version 02", entry_bare[:1] + b"\x02" + entry_bare[2:]),
-        ("empty", b""),
-    ]]
-    assert all(not f["list_reader_well_formed"] for _, f in entry_cases
-               if f["name"].startswith("descriptor"))
-    v["VD-02"] = {"claim": "an entry whose first byte is 00 is the descriptor form, 34 bytes "
-                           "and a URI of at most 256 bytes in 0x21 to 0x7e, at version 01; "
-                           "any other first byte is ERC-WWWW's list form; a reader of the "
-                           "list form alone reads the descriptor form as malformed",
-                  "given": {"entries": [c for c, _ in entry_cases],
-                            "descriptor_is": "VD-01's"},
-                  "expect": {"forms": [f for _, f in entry_cases],
-                             "form_values": "list, descriptor, malformed or unsupported; a "
-                                            "sender acts on malformed and unsupported as on "
-                                            "no entry",
-                             "list_reader_is": "ERC-WWWW Section 3's rule, as V5-09"},
-                  "wrong": {"note": "reading a 00 entry as a list, which ERC-WWWW Section 3 "
-                                    "forbids, or reading the URI as text in any encoding, "
-                                    "which lets two readers see different URIs in one entry. "
-                                    "A version this reader does not know is unsupported, not "
-                                    "read as version 01"}}
-
-    m_bytes = meta
-    m_off = m_bytes[:1] + b"\xff" * 32 + m_bytes[33:]
-    assert not is_point(m_off[:33])
-    fmt = bytes([DESCRIPTOR_FORMAT])
-
-    def cat(*rs: bytes) -> bytes:
-        return fmt + b"".join(rs)
-
-    desc_cases: list[tuple[str, bytes | dict]] = [
-        ("VD-01's", d_full),
-        ("no records", fmt),
-        ("empty", b""),
-        ("format 02", b"\x02"),
-        ("truncated header", cat(r_suite, b"\x01\x00")),
-        ("value overruns", cat(bytes.fromhex("01000500030005"))),
-        ("out of order", cat(r_keys, r_suite)),
-        ("repeated", cat(r_suite, r_suite)),
-        ("SUITE of 5 bytes", cat(record(RECORD_SUITE, bytes.fromhex("0003000500")))),
-        ("key source 0", cat(suite(0, PROFILE_SAP))),
-        ("key source 5", cat(suite(5, PROFILE_SAP))),
-        ("profile 0", cat(suite(3, 0))),
-        ("mechanism 0", cat(delivery(3, 0))),
-        ("unknown profile", cat(suite(3, 0x7f7f))),
-        ("unknown mechanism", cat(delivery(3, 9))),
-        ("ERC-8441 keys one byte short", cat(keys_record(3, m_bytes[1:]))),
-        ("ERC-8441 keys off the curve", cat(keys_record(3, m_off))),
-        ("keys empty", cat(keys_record(0x0100, b""))),
-        ("keys of an unknown key source", cat(keys_record(0x0100, b"\xaa" * 40))),
-        ("keys twice for one key source", cat(keys_record(0x0100, b"\xaa"),
-                                              keys_record(0x0100, b"\xbb"))),
-        ("type 04", cat(r_suite, record(0x04, b""))),
-        ("type 00", cat(record(0x00, b""), r_suite)),
-        ("type 80", cat(r_suite, record(0x80, b"\x01\x02\x03"))),
-        ("16385 bytes", {"construction": "01, then one record of type 80 whose value is "
-                                         "16381 zero bytes", "bytes": 16385}),
-        ("16384 bytes", {"construction": "01, then one record of type 80 whose value is "
-                                         "16380 zero bytes", "bytes": 16384}),
-    ]
-
-    def built(case: bytes | dict) -> bytes:
-        if isinstance(case, bytes):
-            return case
-        return cat(record(0x80, bytes(case["bytes"] - 4)))
-
-    desc_given, desc_expect = [], []
-    for name, case in desc_cases:
-        b = built(case)
-        verdict, _ = read_descriptor(b)
-        desc_given.append({"name": name, **({"descriptor": hx(b)} if isinstance(case, bytes)
-                                            else case)})
-        desc_expect.append({"name": name, "outcome": verdict})
-    assert [e["outcome"] for e in desc_expect].count("unsupported") == 3
-    v["VD-03"] = {"claim": "a reader refuses a descriptor that breaks a rule of Sections 3 "
-                           "and 4 as malformed, and one of another format or with an unknown "
-                           "type below 80 as unsupported; it skips an unknown type from 80, "
-                           "an unknown profile or mechanism, and the keys of a key source it "
-                           "does not implement",
-                  "given": {"descriptors": desc_given,
-                            "keys_are": "V5-10's meta-address, or that with its spending "
-                                        "point's x set to ff..ff, which is off the curve"},
-                  "expect": {"outcomes": desc_expect,
-                             "outcome_values": "ok, malformed or unsupported; a sender acts "
-                                               "on malformed and unsupported as on no entry, "
-                                               "and an ok descriptor re-encodes to the same "
-                                               "bytes"},
-                  "wrong": {"note": "sorting or de-duplicating records rather than refusing "
-                                    "them, which two senders may do differently; skipping an "
-                                    "unknown type below 80, which a later version may use to "
-                                    "change what other records mean; or refusing an unknown "
-                                    "profile, which leaves every descriptor that adds one "
-                                    "unreadable"}}
-
-    d_suite = descriptor([r_suite])
-    d_notes = descriptor([suite(3, PROFILE_NOTES), r_blob])
-    d_extra = descriptor([r_suite, record(0x80, b"\x01")])
-    d_broken = descriptor([suite(3, 0)])
-    d_critical = descriptor([r_suite, record(0x04, b"")])
-    entry_of = descriptor_entry
-    scenarios = [
-        ("list form, 3", b"\x03", []),
-        ("SUITE(3, SAP) committed", entry_of(d_suite), [d_suite]),
-        ("VD-01's, a wrong copy then the right one", entry_bare, [d_suite, d_full]),
-        ("VD-01's, only a wrong copy", entry_bare, [d_suite]),
-        ("VD-01's, no copy", entry_bare, []),
-        ("notes and the blob form, no SAP", entry_of(d_notes), [d_notes]),
-        ("a skippable record", entry_of(d_extra), [d_extra]),
-        ("a malformed descriptor, committed", entry_of(d_broken), [d_broken]),
-        ("an unsupported descriptor, committed", entry_of(d_critical), [d_critical]),
-        ("entry version 02", entry_bare[:1] + b"\x02" + entry_bare[2:], [d_full]),
-    ]
-    decisions = [{"name": n, **sender_reads(e, cs)} for n, e, cs in scenarios]
-    assert decisions[0] | {"name": "", "outcome": ""} == decisions[1] | {"name": "", "outcome": ""}
-    assert decisions[2]["keys_from"] == "the descriptor" and decisions[2]["blob_form"]
-    v["VD-04"] = {"claim": "a sender reads the list form as SUITE(b, 5) for each listed b, and "
-                           "the descriptor form as the first copy whose SHA-256 is the "
-                           "commitment; with no such copy, or a descriptor it refuses, it acts "
-                           "as on no entry; it sends memos, notes or the blob form only as "
-                           "SUITE and DELIVERY records allow, and opens to a KEYS record's "
-                           "keys if there is one",
-                  "given": {"scenarios": [{"name": n, "entry": hx(e),
-                                           "copies": [hx(c) for c in cs]}
-                                          for n, e, cs in scenarios],
-                            "for": "channels of key source 3, ERC-8441's",
-                            "descriptors_are": "VD-01's, and SUITE(3, 5) alone; SUITE(3, "
-                                               "0100) with DELIVERY(3, 1); SUITE(3, 5) with a "
-                                               "type-80 record; SUITE(3, 0); and SUITE(3, 5) "
-                                               "with a type-04 record"},
-                  "expect": {"decisions": decisions,
-                             "list_form_3_reads_as": hx(d_suite),
-                             "list_form_1_and_3_reads_as": hx(descriptor(
-                                 [suite(1, PROFILE_SAP), r_suite]))},
-                  "wrong": {"note": "using a copy without checking it against the "
-                                    "commitment, which lets whoever serves it substitute the "
-                                    "keys; falling back to a cached or other descriptor when "
-                                    "no copy matches; or sending memos to a descriptor that "
-                                    "lists notes alone, whose scanner does not scan for "
-                                    "them"}}
     return v
 
 
-# Sections 2 to 7 share one builder. Its rows depend on one another (V5-01 to V5-09, V5-17 to
-# V5-19 and the VN rows start from V5-12's key, the VB rows from V5-14's opening, and the VD
-# rows from V5-10's meta-address), and splitting them would split that dependency
-# across builders. Each group emits only the rows the plan lists under it, and `main` runs each
-# builder once.
+# Sections 2 to 5 share one builder. Its rows depend on one another (V5-01 to V5-09 start from
+# V5-12's key and the VB rows from V5-14's opening), and splitting them would split that
+# dependency across builders. Each group emits only the rows the plan lists under it, and
+# `main` runs each builder once.
 BUILDERS = {"1": lambda t1: group_1(), "2": channel_rows, "3": channel_rows, "4": channel_rows,
-            "5": channel_rows, "6": channel_rows, "7": channel_rows}
+            "5": channel_rows}
 
 
 def canonical(row) -> str:
@@ -2001,10 +1273,6 @@ def main(argv: list[str]) -> int:
         print(f"usage error: no vendored ACVP file at {root / TIER1}. Tier 1 is NIST's and "
               f"this generator does not compute it.", file=sys.stderr)
         return 2
-    if not (root / TIER1_AEAD).is_file():
-        print(f"usage error: no vendored RFC 8452 file at {root / TIER1_AEAD}. The note rows' "
-              f"AEAD is checked against it on every run.", file=sys.stderr)
-        return 2
 
     rows = plan_rows(root)
     plan_groups = set(rows)
@@ -2034,20 +1302,6 @@ def main(argv: list[str]) -> int:
             print(f"  {line}", file=sys.stderr)
         return 1
     t1 = tier1(root)
-    aead = json.loads((root / TIER1_AEAD).read_text(encoding="utf-8"))
-
-    # The AEAD's acceptance test, on every invocation, as for ML-KEM below. tools/gcmsiv.py is
-    # written here, so RFC 8452's own vectors are its only oracle, and the note rows are built
-    # on it.
-    checks, disagreements = aead_selftest(aead)
-    print(f"AEAD: tools/gcmsiv.py, acceptance test against the vendored RFC 8452 file -- "
-          f"{checks - len(disagreements)} matched, {len(disagreements)} differed")
-    if checks == 0 or disagreements:
-        for d in disagreements:
-            print(f"  {d}", file=sys.stderr)
-        print("\nFAIL: the AEAD disagrees with RFC 8452, or the vendored file has no "
-              "vectors. Every note row would be built on it.", file=sys.stderr)
-        return 1
 
     # The ML-KEM library's acceptance test, run on EVERY invocation rather than once by hand.
     # It is not trusted because it is popular; it is trusted for exactly the NIST tuples it
@@ -2206,8 +1460,7 @@ def main(argv: list[str]) -> int:
                                 "replacement comes from provenance -- the committed "
                                 "generator, the blinded re-derivation, the NIST-oracled "
                                 "rows.",
-                       "tier1_source": {**t1["sources"],
-                                        "RFC-8452-AEAD_AES_256_GCM_SIV": aead["sources"][0]},
+                       "tier1_source": t1["sources"],
                        "files": dict(sorted(merged.items()))}, indent=2)
            + "\n").encode("utf-8")
     if check_only:

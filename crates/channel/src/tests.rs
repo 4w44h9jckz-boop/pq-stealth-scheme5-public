@@ -1,12 +1,10 @@
 //! Unit tests. The conformance vectors run in `spec_vectors.rs`.
 
 use super::blob::{self, BlobLookup, UnresolvedOpenings};
-use super::notes::*;
 use super::pairwise::*;
 use super::sap::*;
 use super::scheme3::{self, MetaAddress, Opening, Scanner};
-use pqsa_core::{Bytes32, Error};
-use pqsa_ec::CompressedPoint;
+use pqsa_core::Error;
 use pqsa_kem::{Kem, MlKem1024};
 use zeroize::Zeroizing;
 
@@ -53,11 +51,11 @@ fn address_of_key(key: &SpendKey) -> [u8; 20] {
     pqsa_ec::address_of(&pqsa_ec::public_point(spend_key_bytes(key).try_into().unwrap()).unwrap())
 }
 
-// --- the generic channel ----------------------------------------------------------------
+// --- the channel, any key ----------------------------------------------------------------
 
 #[test]
 fn a_channel_from_any_shared_key_carries_memos_from_counter_1() {
-    // No key source: the two sides already share a key (ERC-PPPP §3).
+    // However the two sides came to share a key (ERC-WWWW §2).
     let spending = pqsa_ec::public_point(&[0x11; 32]).unwrap();
     let k = [0x5c; 32];
     let mut sender = SenderChannel::new(Zeroizing::new(k), spending);
@@ -85,24 +83,41 @@ fn a_channel_from_any_shared_key_carries_memos_from_counter_1() {
 }
 
 #[test]
-fn the_registry_entry_lists_base_schemes() {
-    assert_eq!(registry_entry(&[3]).unwrap(), vec![3]);
-    assert_eq!(registry_entry(&[1, 3]).unwrap(), vec![1, 3]);
-    for bad in [&[][..], &[0], &[5], &[3, 3], &[3, 1], &[3, 256]] {
-        assert!(registry_entry(bad).is_err(), "{bad:?}");
-    }
-    assert!(accepts_memos(&[3], 3));
-    assert!(accepts_memos(&[1, 3], 3));
-    assert!(!accepts_memos(&[1], 3));
-    assert!(!accepts_memos(&[], 3), "empty is unregistered");
-    for malformed in [&[0x00][..], &[3, 3], &[3, 1], &[3, 5]] {
-        assert!(base_schemes(malformed).is_none(), "{malformed:?}");
-        assert!(!accepts_memos(malformed, 3), "{malformed:?}");
-    }
-    assert!(
-        !accepts_memos(&[3], 259),
-        "a schemeId above 255 is never listed"
+fn the_options_entry_is_one_byte_of_two_bits() {
+    use scheme3::Options;
+    let both = Options {
+        channel: true,
+        blob: true,
+    };
+    let channel = Options {
+        channel: true,
+        blob: false,
+    };
+    let blob = Options {
+        channel: false,
+        blob: true,
+    };
+    assert_eq!(channel.entry().unwrap(), vec![0x01]);
+    assert_eq!(blob.entry().unwrap(), vec![0x02]);
+    assert_eq!(both.entry().unwrap(), vec![0x03]);
+    assert_eq!(
+        Options::default().entry(),
+        Err(Error::Malformed),
+        "opting into nothing"
     );
+    for (entry, want) in [
+        (&[0x01][..], channel),
+        (&[0x02], blob),
+        (&[0x03], both),
+        (&[0x83], both),
+        (&[0xfc], Options::default()),
+        (&[0x00], Options::default()),
+        (&[], Options::default()),
+        (&[0x03, 0x00], Options::default()),
+        (&[0x00, 0x03], Options::default()),
+    ] {
+        assert_eq!(Options::read(entry), want, "{entry:02x?}");
+    }
 }
 
 #[test]
@@ -120,7 +135,7 @@ fn memo_wire_shape_and_skips() {
     assert!(Memo::from_event(5, &addr, &epk, &metadata).is_some());
 }
 
-// --- the schemeId 3 profile --------------------------------------------------------------
+// --- the channel option ----------------------------------------------------------------
 
 #[test]
 fn secret_fields_zeroize_on_drop() {
@@ -563,7 +578,7 @@ fn opening_wire_shapes_and_skips() {
 fn a_retired_channel_resumes_without_rescanning_openings() {
     let (_, _, _, mut ch, mut book) = opened();
     let key = *book.iter().next().unwrap().key();
-    let retired = book.retire(Stream::Payment, &key).unwrap();
+    let retired = book.retire(&key).unwrap();
     let saved = retired.to_bytes();
     let memo = ch.pay().unwrap();
     assert!(
@@ -617,147 +632,6 @@ fn persisted_records_keep_their_bytes() {
     );
 }
 
-// --- the reply stream, ERC-WWWW §9 ------------------------------------------------------
-
-/// A channel key, the responder's spending key and the initiator's reply key, with no key
-/// source: the two sides already share `k` (ERC-PPPP §3).
-fn reply_fixture() -> (Bytes32, Master, CompressedPoint, Master, CompressedPoint) {
-    let responder = Master {
-        spending_seed: Zeroizing::new([0x11; 32]),
-    };
-    let initiator = Master {
-        spending_seed: Zeroizing::new([0x61; 32]),
-    };
-    let spending = pqsa_ec::public_point(&responder.spending_seed).unwrap();
-    let reply_pk = pqsa_ec::public_point(&initiator.spending_seed).unwrap();
-    ([0x5c; 32], responder, spending, initiator, reply_pk)
-}
-
-#[test]
-fn the_reply_stream_pays_the_reply_key_under_its_own_label() {
-    let (k, responder, spending, initiator, reply_pk) = reply_fixture();
-    let mut back = SenderChannel::reply(Zeroizing::new(k), reply_pk);
-    assert_eq!(back.stream(), Stream::Reply);
-    let memos: Vec<Memo> = (0..3).map(|_| back.pay().unwrap()).collect();
-
-    // The responder's own book holds only the payment stream: its replies are not its funds.
-    let mut responder_book = ScannerChannels::default();
-    assert!(responder_book.open(&k, spending));
-    assert!(memos.iter().all(|m| responder_book.match_memo(m).is_none()));
-
-    let mut initiator_book = ScannerChannels::default();
-    assert!(initiator_book.open_reply(&k, reply_pk));
-    for (i, memo) in memos.iter().enumerate() {
-        let m = initiator_book.match_memo(&wire(memo)).unwrap();
-        assert_eq!((m.stream, m.counter), (Stream::Reply, i as u128 + 1));
-        let key = spend_key(&initiator, &m).unwrap();
-        assert_eq!(address_of_key(&key), m.stealth_address);
-        assert!(matches!(
-            spend_key(&responder, &m),
-            Err(Error::MasterKeyMismatch)
-        ));
-    }
-
-    // Same key and counter, other label: a different secret, so a different address.
-    let (_, forward) = Stream::Payment.payment_at(&k, 1, &reply_pk).unwrap();
-    assert_ne!(forward, memos[0].stealth_address);
-    assert_ne!(*Stream::Payment.secret(&k, 1), *Stream::Reply.secret(&k, 1));
-    assert_eq!(Stream::Payment.secret(&k, 1), payment_secret(&k, 1));
-}
-
-#[test]
-fn one_book_holds_both_streams_of_a_channel_apart() {
-    let (k, _, spending, _, reply_pk) = reply_fixture();
-    let mut book = ScannerChannels::default();
-    assert!(book.open(&k, spending));
-    assert!(book.open_reply(&k, reply_pk));
-    assert!(!book.open_reply(&k, reply_pk), "a stream is held once");
-    assert_eq!(book.len(), 2);
-    assert!(book.holds(Stream::Payment, &k) && book.holds(Stream::Reply, &k));
-
-    let mut forward = SenderChannel::new(Zeroizing::new(k), spending);
-    let mut back = SenderChannel::reply(Zeroizing::new(k), reply_pk);
-    let f = book.match_memo(&forward.pay().unwrap()).unwrap();
-    let b = book.match_memo(&back.pay().unwrap()).unwrap();
-    assert_eq!((f.stream, f.counter), (Stream::Payment, 1));
-    assert_eq!((b.stream, b.counter), (Stream::Reply, 1));
-
-    let retired = book.retire(Stream::Reply, &k).unwrap();
-    assert_eq!(retired.highest_counter(), 1);
-    assert!(book.holds(Stream::Payment, &k) && !book.holds(Stream::Reply, &k));
-    assert!(book.match_memo(&back.pay().unwrap()).is_none());
-    assert_eq!(book.match_memo(&forward.pay().unwrap()).unwrap().counter, 2);
-}
-
-#[test]
-fn reply_stream_records_carry_their_stream() {
-    let (k, _, _, _, reply_pk) = reply_fixture();
-    let mut back = SenderChannel::reply(Zeroizing::new(k), reply_pk);
-    let memo = back.pay().unwrap();
-    let mut book = ScannerChannels::default();
-    book.open_reply(&k, reply_pk);
-    book.match_memo(&memo).unwrap();
-
-    let sender = back.to_bytes();
-    assert_eq!((sender.len(), sender[0]), (82, 0x10 | ROLE_SENDER));
-    let restored = SenderChannel::from_bytes(&sender).unwrap();
-    assert_eq!(
-        (restored.stream(), restored.next_counter()),
-        (Stream::Reply, 2)
-    );
-    let scanner = book.iter().next().unwrap().to_bytes();
-    assert_eq!(scanner[0], 0x10 | ROLE_SCANNER);
-    let restored = ScannerChannel::from_bytes(&scanner).unwrap();
-    assert_eq!(restored.stream(), Stream::Reply);
-
-    assert!(ScannerChannel::from_bytes(&sender).is_err());
-    assert!(SenderChannel::from_bytes(&scanner).is_err());
-    for byte in [0x00, 0x03, 0x21, 0x22, 0x31, 0xf1] {
-        let mut b = sender.to_vec();
-        b[0] = byte;
-        assert!(SenderChannel::from_bytes(&b).is_err(), "{byte:#04x}");
-        let mut b = scanner.to_vec();
-        b[0] = byte;
-        assert!(ScannerChannel::from_bytes(&b).is_err(), "{byte:#04x}");
-    }
-
-    let mut fresh = ScannerChannels::default();
-    assert!(fresh.restore(restored));
-    assert!(fresh.match_memo(&memo).is_none(), "counter 1 was matched");
-    assert_eq!(fresh.match_memo(&back.pay().unwrap()).unwrap().counter, 2);
-}
-
-#[test]
-fn reply_keys_follow_section_9() {
-    let a = pqsa_ec::public_point(&[0x61; 32]).unwrap();
-    let b = pqsa_ec::public_point(&[0x62; 32]).unwrap();
-    let after = |keys: &[CompressedPoint]| {
-        let mut r = ReplyKeys::default();
-        for k in keys {
-            r.observe(*k);
-        }
-        r
-    };
-    assert_eq!(after(&[]).usable(), None);
-    assert_eq!(after(&[a]).usable(), Some(a));
-    assert_eq!(after(&[a, a]).usable(), Some(a));
-    assert_eq!(after(&[a, b]), ReplyKeys::Conflict);
-    assert_eq!(after(&[a, b, a]).usable(), None, "a conflict is final");
-
-    for r in [after(&[]), after(&[a]), after(&[a, b])] {
-        assert_eq!(ReplyKeys::from_bytes(&r.to_bytes()), Ok(r));
-    }
-    assert_eq!(after(&[a]).to_bytes().len(), 34);
-    for bad in [&[][..], &[0x03], &[0x00, 0x00], &[0x01], &[0x02, 0x00]] {
-        assert!(ReplyKeys::from_bytes(bad).is_err());
-    }
-    let mut off_curve = after(&[a]).to_bytes();
-    off_curve[1] = 0x04;
-    assert!(ReplyKeys::from_bytes(&off_curve).is_err());
-}
-
-// --- notes, ERC-NNNN --------------------------------------------------------------------
-
 /// A compressed encoding whose x is above the field prime: no point.
 const OFF_CURVE: [u8; 33] = {
     let mut b = [0xff; 33];
@@ -765,232 +639,7 @@ const OFF_CURVE: [u8; 33] = {
     b
 };
 
-fn note_pair(direction: Direction) -> (NoteSender, NoteScanners) {
-    let k = [0x5c; 32];
-    let mut inbox = NoteScanners::default();
-    assert!(inbox.open(direction, &k));
-    (NoteSender::new(Zeroizing::new(k), direction), inbox)
-}
-
-#[test]
-fn a_note_round_trips_and_the_aead_decides() {
-    let (mut out, mut inbox) = note_pair(Direction::Forward);
-    let note = out.send_data(b"invoice 42").unwrap();
-    assert_eq!(note.len(), b"invoice 42".len() + NOTE_MIN_BYTES);
-
-    // Altered after the tag: the tag still points at counter 1, and the AEAD refuses it.
-    for i in [NOTE_TAG_BYTES, note.len() - 1] {
-        let mut bad = note.clone();
-        bad[i] ^= 1;
-        assert!(inbox.match_note(&bad).is_none());
-    }
-    assert_eq!(
-        inbox.iter().next().unwrap().highest_counter(),
-        0,
-        "nothing recorded"
-    );
-
-    let n = inbox.match_note(&note).unwrap();
-    assert_eq!(
-        (n.direction, n.counter, n.kind, &n.body[..]),
-        (Direction::Forward, 1, TYPE_DATA, &b"invoice 42"[..])
-    );
-    assert_eq!(*n.channel_key, [0x5c; 32]);
-    assert!(n.reply_key().is_none());
-    assert!(
-        inbox.match_note(&note).is_none(),
-        "a replayed note matches once"
-    );
-}
-
-#[test]
-fn notes_find_their_counter_in_the_window() {
-    let (mut out, mut inbox) = note_pair(Direction::Forward);
-    let notes: Vec<Vec<u8>> = (1..=SCAN_LOOKAHEAD as u128 + 3)
-        .map(|i| out.send_data(&i.to_be_bytes()).unwrap())
-        .collect();
-    let counter =
-        |inbox: &mut NoteScanners, i: usize| inbox.match_note(&notes[i]).map(|n| n.counter);
-    assert_eq!(counter(&mut inbox, 1), Some(2));
-    assert_eq!(
-        counter(&mut inbox, 0),
-        Some(1),
-        "out of order, below the highest"
-    );
-    assert_eq!(counter(&mut inbox, 0), None, "replayed");
-    assert_eq!(counter(&mut inbox, 22), None, "23 is past 2 + L");
-    assert_eq!(counter(&mut inbox, 21), Some(22), "22 is 2 + L");
-    assert_eq!(counter(&mut inbox, 22), Some(23), "and now 23 is inside");
-    assert_eq!(counter(&mut inbox, 2), None, "3 is not above 23 - L");
-    assert_eq!(counter(&mut inbox, 3), Some(4));
-}
-
-#[test]
-fn note_directions_and_payments_stay_apart() {
-    let k = [0x5c; 32];
-    let mut forward = NoteSender::new(Zeroizing::new(k), Direction::Forward);
-    let mut reply = NoteSender::new(Zeroizing::new(k), Direction::Reply);
-    let f = forward.send_data(b"same body").unwrap();
-    let r = reply.send_data(b"same body").unwrap();
-    assert_ne!(f[..NOTE_TAG_BYTES], r[..NOTE_TAG_BYTES]);
-
-    let mut responder = NoteScanners::default();
-    responder.open(Direction::Forward, &k);
-    let mut initiator = NoteScanners::default();
-    initiator.open(Direction::Reply, &k);
-    assert!(responder.match_note(&r).is_none());
-    assert!(initiator.match_note(&f).is_none());
-    assert_eq!(
-        responder.match_note(&f).unwrap().direction,
-        Direction::Forward
-    );
-    assert_eq!(
-        initiator.match_note(&r).unwrap().direction,
-        Direction::Reply
-    );
-
-    // Notes and SAP's payments on one key never share a secret.
-    for c in 1..=3 {
-        let notes = [Direction::Forward, Direction::Reply].map(|d| *note_secret(d, &k, c));
-        let payments = [Stream::Payment, Stream::Reply].map(|s| *s.secret(&k, c));
-        for n in notes {
-            assert!(!payments.contains(&n));
-        }
-        assert_ne!(notes[0], notes[1]);
-    }
-}
-
-#[test]
-fn the_sender_refuses_reserved_types_and_misplaced_reply_keys() {
-    let reply_pk = pqsa_ec::public_point(&[0x61; 32]).unwrap();
-    let (mut out, mut inbox) = note_pair(Direction::Forward);
-    assert!(matches!(
-        out.send(TYPE_RESERVED, b""),
-        Err(Error::Malformed)
-    ));
-    assert!(matches!(
-        out.send(TYPE_REPLY_KEY, &OFF_CURVE),
-        Err(Error::Malformed)
-    ));
-    assert!(matches!(
-        out.send(TYPE_REPLY_KEY, &reply_pk.as_bytes()[..32]),
-        Err(Error::Malformed)
-    ));
-    assert_eq!(out.next_counter(), 1, "a refused note consumes nothing");
-
-    let (mut back, _) = note_pair(Direction::Reply);
-    assert!(matches!(
-        back.send_reply_key(&reply_pk),
-        Err(Error::Malformed)
-    ));
-    assert_eq!(back.next_counter(), 1);
-
-    // A type this scanner does not implement still matches and takes its counter.
-    let unknown = out.send(0x07, b"later").unwrap();
-    let n = inbox.match_note(&unknown).unwrap();
-    assert_eq!((n.counter, n.kind), (1, 0x07));
-    assert!(n.reply_key().is_none());
-
-    let key_note = out.send_reply_key(&reply_pk).unwrap();
-    assert_eq!(key_note.len(), 33 + NOTE_MIN_BYTES);
-    assert_eq!(
-        inbox.match_note(&key_note).unwrap().reply_key(),
-        Some(reply_pk)
-    );
-}
-
-#[test]
-fn a_reply_key_note_carries_a_key_only_when_well_formed() {
-    let k = [0x5c; 32];
-    let reply_pk = pqsa_ec::public_point(&[0x61; 32]).unwrap();
-    // Built below the sender's checks, as a misbehaving peer would.
-    let cases: [(Direction, &[u8]); 4] = [
-        (Direction::Forward, reply_pk.as_bytes()),
-        (Direction::Reply, reply_pk.as_bytes()),
-        (Direction::Forward, &OFF_CURVE),
-        (Direction::Forward, &reply_pk.as_bytes()[..32]),
-    ];
-    for (i, (direction, body)) in cases.into_iter().enumerate() {
-        let note = note_at(direction, &k, 1, TYPE_REPLY_KEY, body).unwrap();
-        let mut inbox = NoteScanners::default();
-        inbox.open(direction, &k);
-        let n = inbox.match_note(&note).expect("matched whatever the body");
-        assert_eq!(n.reply_key().is_some(), i == 0, "case {i}");
-    }
-
-    let reserved = note_at(Direction::Forward, &k, 1, TYPE_RESERVED, b"").unwrap();
-    assert_eq!(reserved.len(), NOTE_MIN_BYTES);
-    let (_, mut inbox) = note_pair(Direction::Forward);
-    assert!(
-        inbox.match_note(&reserved[..NOTE_MIN_BYTES - 1]).is_none(),
-        "short"
-    );
-    assert_eq!(inbox.match_note(&reserved).unwrap().kind, TYPE_RESERVED);
-}
-
-#[test]
-fn note_records_carry_their_stream_and_round_trip() {
-    let (mut out, mut inbox) = note_pair(Direction::Forward);
-    let notes: Vec<Vec<u8>> = (0..3).map(|_| out.send_data(b"x").unwrap()).collect();
-    inbox.match_note(&notes[1]).unwrap();
-
-    let sender = out.to_bytes();
-    assert_eq!((sender.len(), sender[0]), (49, 0x20 | ROLE_SENDER));
-    assert_eq!(NoteSender::from_bytes(&sender).unwrap().next_counter(), 4);
-    let scanner = inbox.iter().next().unwrap().to_bytes();
-    assert_eq!(scanner[0], 0x20 | ROLE_SCANNER);
-    assert_eq!(
-        scanner.len(),
-        33 + WINDOW_HEADER_BYTES + SCAN_LOOKAHEAD.div_ceil(8)
-    );
-    let (back, _) = note_pair(Direction::Reply);
-    assert_eq!(back.to_bytes()[0], 0x30 | ROLE_SENDER);
-
-    assert!(NoteScanner::from_bytes(&sender).is_err());
-    assert!(NoteSender::from_bytes(&scanner).is_err());
-    for byte in [0x01, 0x02, 0x11, 0x12, 0x23, 0x41] {
-        let mut b = scanner.to_vec();
-        b[0] = byte;
-        assert!(NoteScanner::from_bytes(&b).is_err(), "{byte:#04x}");
-    }
-    let mut zero = sender.to_vec();
-    zero[33..].copy_from_slice(&0u128.to_be_bytes());
-    assert!(NoteSender::from_bytes(&zero).is_err());
-
-    // SAP's records are not notes', and notes' are not SAP's.
-    let (_, _, _, ch, book) = opened();
-    assert!(NoteSender::from_bytes(&ch.to_bytes()).is_err());
-    assert!(NoteScanner::from_bytes(&book.iter().next().unwrap().to_bytes()).is_err());
-    assert!(ScannerChannel::from_bytes(&scanner).is_err());
-
-    let mut fresh = NoteScanners::default();
-    let restored = NoteScanner::from_bytes(&scanner).unwrap();
-    assert!(fresh.restore(restored.clone()));
-    assert!(!fresh.restore(restored));
-    assert!(fresh.match_note(&notes[1]).is_none());
-    assert_eq!(fresh.match_note(&notes[0]).unwrap().counter, 1);
-    assert_eq!(fresh.match_note(&notes[2]).unwrap().counter, 3);
-    assert!(fresh.retire(Direction::Forward, &[0x5c; 32]).is_some() && fresh.is_empty());
-}
-
-#[test]
-fn note_types_redact_secrets() {
-    let (mut out, mut inbox) = note_pair(Direction::Forward);
-    let n = inbox
-        .match_note(&out.send_data(b"a secret body").unwrap())
-        .unwrap();
-    let printed = format!("{n:?} {out:?} {inbox:?} {:?}", inbox.iter().next().unwrap());
-    assert!(!printed.contains(&hex::encode([0x5c; 32])));
-    assert!(
-        !printed.contains("a secret body") && !printed.contains(&hex::encode(b"a secret body"))
-    );
-    assert!(printed.contains("[REDACTED]"));
-    fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>(_: &T) {}
-    assert_zeroize_on_drop(&n.body);
-    assert_zeroize_on_drop(&out.to_bytes());
-}
-
-// --- blob delivery (ERC-BBBB) -----------------------------------------------------------
+// --- the blob option -----------------------------------------------------------------
 
 /// A versioned hash for tests. Not a KZG commitment's: the crate never computes one.
 fn test_versioned_hash(tag: u8) -> blob::VersionedHash {
@@ -1354,335 +1003,5 @@ fn a_verified_blob_decides_every_announcement_that_names_it() {
     assert_eq!(book.len(), 1);
     assert!(
         blob::admit_verified_blob(&mut book, &mut unresolved, &scanner, &vh, &data[1..]).is_empty()
-    );
-}
-
-// ------------------------------------------------------------------------------------------
-// Descriptors, ERC-DDDD
-// ------------------------------------------------------------------------------------------
-
-use super::descriptor::{self, Descriptor, Entry, Invalid, KeySource, Mechanism, Profile, Record};
-
-/// SAP and the blob form on ERC-8441's channels, with the fixture's keys.
-fn published(meta: &MetaAddress) -> Descriptor {
-    Descriptor::new([
-        Record::keys(KeySource::SCHEME_3, &meta.to_bytes()),
-        Record::delivery(KeySource::SCHEME_3, Mechanism::BLOB),
-        Record::suite(KeySource::SCHEME_3, Profile::SAP),
-    ])
-    .unwrap()
-}
-
-/// `type ‖ u16be(len) ‖ value`.
-fn raw_record(kind: u8, value: &[u8]) -> Vec<u8> {
-    let len = u16::try_from(value.len()).unwrap();
-    [&[kind][..], &len.to_be_bytes(), value].concat()
-}
-
-#[test]
-fn a_descriptor_encodes_its_records_in_increasing_byte_order() {
-    let (meta, ..) = fixture();
-    let d = published(&meta);
-    let bytes = d.to_bytes();
-    let suite = raw_record(descriptor::SUITE, &[0, 3, 0, 5]);
-    let keys = raw_record(descriptor::KEYS, &[&[0, 3][..], &meta.to_bytes()].concat());
-    let delivery = raw_record(descriptor::DELIVERY, &[0, 3, 0, 1]);
-    assert_eq!(
-        bytes,
-        [&[descriptor::FORMAT][..], &suite, &keys, &delivery].concat()
-    );
-    assert_eq!(bytes.len(), 1 + 7 + 3 + 2 + scheme3::META_ADDRESS_BYTES + 7);
-    assert_eq!(Descriptor::from_bytes(&bytes).unwrap(), d);
-    assert_eq!(d.commitment(), descriptor::commitment(&bytes));
-    // The order records are given in does not matter; the encoding is canonical.
-    let reordered = Descriptor::new(d.records().iter().rev().cloned()).unwrap();
-    assert_eq!(reordered.to_bytes(), bytes);
-    // Out of order on the wire is malformed, not re-sorted.
-    let swapped = [&[descriptor::FORMAT][..], &keys, &suite, &delivery].concat();
-    assert_eq!(Descriptor::from_bytes(&swapped), Err(Invalid::Malformed));
-}
-
-#[test]
-fn a_descriptor_answers_what_it_lists_and_nothing_else() {
-    let (meta, ..) = fixture();
-    let d = published(&meta);
-    assert!(d.accepts(KeySource::SCHEME_3, Profile::SAP));
-    assert!(!d.accepts(KeySource::SCHEME_3, Profile::NOTES));
-    assert!(!d.accepts(KeySource::of_scheme(1), Profile::SAP));
-    assert!(d.delivers(KeySource::SCHEME_3, Mechanism::BLOB));
-    assert!(!d.delivers(KeySource::of_scheme(1), Mechanism::BLOB));
-    assert_eq!(
-        d.keys(KeySource::SCHEME_3),
-        Some(meta.to_bytes().as_slice())
-    );
-    assert_eq!(d.keys(KeySource::of_scheme(1)), None);
-    assert_eq!(d.meta_address(), Some(meta));
-    // A descriptor with no records is well formed and accepts nothing.
-    let empty = Descriptor::from_bytes(&[descriptor::FORMAT]).unwrap();
-    assert!(empty.records().is_empty() && !empty.accepts(KeySource::SCHEME_3, Profile::SAP));
-}
-
-#[test]
-fn the_list_form_reads_as_the_descriptor_of_its_suites() {
-    let list = registry_entry(&[1, 3]).unwrap();
-    let from_list = descriptor::read(&list, []).unwrap();
-    let suites = Descriptor::new([
-        Record::suite(KeySource::of_scheme(1), Profile::SAP),
-        Record::suite(KeySource::SCHEME_3, Profile::SAP),
-    ])
-    .unwrap();
-    assert_eq!(from_list, suites);
-    assert_eq!(Entry::parse(&list), Ok(Entry::List(&list)));
-    for base in [1u64, 3] {
-        assert_eq!(
-            accepts_memos(&list, base),
-            from_list.accepts(
-                KeySource::of_scheme(u8::try_from(base).unwrap()),
-                Profile::SAP
-            )
-        );
-    }
-    assert!(from_list.keys(KeySource::SCHEME_3).is_none());
-    assert!(!from_list.delivers(KeySource::SCHEME_3, Mechanism::BLOB));
-    for malformed in [&[][..], &[3, 1], &[3, 3], &[5], &[3, 5]] {
-        assert_eq!(descriptor::read(malformed, []), Err(Invalid::Malformed));
-    }
-}
-
-#[test]
-fn the_descriptor_form_of_the_entry() {
-    let (meta, ..) = fixture();
-    let bytes = published(&meta).to_bytes();
-    let bare = descriptor::entry(&bytes, "").unwrap();
-    assert_eq!(bare.len(), descriptor::ENTRY_HEADER_BYTES);
-    assert_eq!(&bare[..2], &[0x00, 0x01]);
-    assert_eq!(bare[2..], descriptor::commitment(&bytes));
-    let uri = "https://example.org/d";
-    let located = descriptor::entry(&bytes, uri).unwrap();
-    assert_eq!(located, [bare.as_slice(), uri.as_bytes()].concat());
-    assert_eq!(
-        Entry::parse(&located),
-        Ok(Entry::Committed {
-            commitment: descriptor::commitment(&bytes),
-            uri
-        })
-    );
-    // The list form reads the descriptor form as malformed, so a sender that knows only the
-    // list form sends no memo.
-    assert_eq!(base_schemes(&located), None);
-    assert!(!accepts_memos(&located, 3));
-
-    let longest = "a".repeat(descriptor::MAX_URI_BYTES);
-    assert!(descriptor::entry(&bytes, &longest).is_ok());
-    for bad in [
-        &*"a".repeat(descriptor::MAX_URI_BYTES + 1),
-        "a b",
-        "caf\u{e9}",
-        "a\u{7f}",
-    ] {
-        assert_eq!(
-            descriptor::entry(&bytes, bad),
-            Err(Error::Malformed),
-            "{bad:?}"
-        );
-        let raw = [bare.as_slice(), bad.as_bytes()].concat();
-        assert_eq!(Entry::parse(&raw), Err(Invalid::Malformed), "{bad:?}");
-    }
-    assert_eq!(Entry::parse(&bare[..33]), Err(Invalid::Malformed));
-    assert_eq!(Entry::parse(&[0x00]), Err(Invalid::Malformed));
-    let mut next = bare.clone();
-    next[1] = 0x02;
-    assert_eq!(Entry::parse(&next), Err(Invalid::Unsupported));
-    // An entry is refused for a descriptor this implementation would not read in full.
-    assert_eq!(
-        descriptor::entry(&[0x01, 0x04, 0, 0], ""),
-        Err(Error::Malformed)
-    );
-}
-
-#[test]
-fn a_sender_reads_only_the_committed_copy() {
-    let (meta, ..) = fixture();
-    let bytes = published(&meta).to_bytes();
-    let entry = descriptor::entry(&bytes, "").unwrap();
-    let other = Descriptor::new([Record::suite(KeySource::SCHEME_3, Profile::SAP)])
-        .unwrap()
-        .to_bytes();
-    assert_eq!(descriptor::read(&entry, []), Err(Invalid::NotCommitted));
-    assert_eq!(
-        descriptor::read(&entry, [other.as_slice()]),
-        Err(Invalid::NotCommitted)
-    );
-    let read = descriptor::read(&entry, [other.as_slice(), bytes.as_slice()]).unwrap();
-    assert_eq!(read.meta_address(), Some(meta));
-    let c = descriptor::commitment(&bytes);
-    assert_eq!(Descriptor::verified(&c, &other), Err(Invalid::NotCommitted));
-    // A committed descriptor that is malformed is still refused.
-    let broken = [descriptor::FORMAT, descriptor::SUITE, 0, 4, 0, 0, 0, 5];
-    let entry = [&[0x00, 0x01][..], &descriptor::commitment(&broken)].concat();
-    assert_eq!(
-        descriptor::read(&entry, [&broken[..]]),
-        Err(Invalid::Malformed)
-    );
-}
-
-#[test]
-fn descriptor_reading_rules() {
-    let (meta, ..) = fixture();
-    let fmt = descriptor::FORMAT;
-    let suite = raw_record(descriptor::SUITE, &[0, 3, 0, 5]);
-    let with = |records: &[&[u8]]| -> Vec<u8> {
-        let mut out = vec![fmt];
-        records.iter().for_each(|r| out.extend_from_slice(r));
-        out
-    };
-    let meta_bytes = meta.to_bytes();
-    let mut off_curve = meta_bytes.clone();
-    off_curve[1..33].fill(0xff);
-    let keys = |source: u16, k: &[u8]| {
-        raw_record(descriptor::KEYS, &[&source.to_be_bytes()[..], k].concat())
-    };
-    let cases: Vec<(&str, Vec<u8>, Result<(), Invalid>)> = vec![
-        ("empty", vec![], Err(Invalid::Malformed)),
-        ("format 2", vec![0x02], Err(Invalid::Unsupported)),
-        (
-            "truncated header",
-            [with(&[&suite]), vec![0x01, 0x00]].concat(),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "value overruns",
-            with(&[&[0x01, 0x00, 0x05, 0, 3, 0, 5]]),
-            Err(Invalid::Malformed),
-        ),
-        ("repeated", with(&[&suite, &suite]), Err(Invalid::Malformed)),
-        (
-            "suite of 5 bytes",
-            with(&[&raw_record(descriptor::SUITE, &[0, 3, 0, 5, 0])]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "source 0",
-            with(&[&raw_record(descriptor::SUITE, &[0, 0, 0, 5])]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "source 5",
-            with(&[&raw_record(descriptor::SUITE, &[0, 5, 0, 5])]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "profile 0",
-            with(&[&raw_record(descriptor::SUITE, &[0, 3, 0, 0])]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "mechanism 0",
-            with(&[&raw_record(descriptor::DELIVERY, &[0, 3, 0, 0])]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "unknown profile",
-            with(&[&raw_record(descriptor::SUITE, &[0, 3, 0x7f, 0x7f])]),
-            Ok(()),
-        ),
-        (
-            "unknown mechanism",
-            with(&[&raw_record(descriptor::DELIVERY, &[0, 3, 0, 9])]),
-            Ok(()),
-        ),
-        (
-            "keys short",
-            with(&[&keys(3, &meta_bytes[1..])]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "keys off curve",
-            with(&[&keys(3, &off_curve)]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "keys empty",
-            with(&[&keys(0x0100, &[])]),
-            Err(Invalid::Malformed),
-        ),
-        ("keys unread", with(&[&keys(0x0100, &[0xaa; 40])]), Ok(())),
-        (
-            "keys twice",
-            with(&[&keys(0x0100, &[0xaa]), &keys(0x0100, &[0xbb])]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "critical 0x04",
-            with(&[&suite, &raw_record(0x04, &[])]),
-            Err(Invalid::Unsupported),
-        ),
-        (
-            "critical 0x00",
-            with(&[&raw_record(0x00, &[]), &suite]),
-            Err(Invalid::Unsupported),
-        ),
-        (
-            "skippable 0x80",
-            with(&[&suite, &raw_record(0x80, &[1, 2, 3])]),
-            Ok(()),
-        ),
-        (
-            "too long",
-            with(&[&raw_record(
-                0x80,
-                &vec![0; descriptor::MAX_DESCRIPTOR_BYTES - 3],
-            )]),
-            Err(Invalid::Malformed),
-        ),
-        (
-            "longest",
-            with(&[&raw_record(
-                0x80,
-                &vec![0; descriptor::MAX_DESCRIPTOR_BYTES - 4],
-            )]),
-            Ok(()),
-        ),
-    ];
-    for (name, bytes, expect) in cases {
-        let got = Descriptor::from_bytes(&bytes);
-        assert_eq!(got.as_ref().map(|_| ()).map_err(|e| *e), expect, "{name}");
-        if let Ok(d) = got {
-            assert_eq!(d.to_bytes(), bytes, "{name}: re-encodes byte for byte");
-        }
-    }
-    // A record a reader skips changes the commitment but nothing a sender decides.
-    let plain = Descriptor::from_bytes(&with(&[&suite])).unwrap();
-    let extra = Descriptor::from_bytes(&with(&[&suite, &raw_record(0x80, &[1])])).unwrap();
-    assert_ne!(plain.commitment(), extra.commitment());
-    assert!(extra.accepts(KeySource::SCHEME_3, Profile::SAP));
-    // The builder refuses what the reader would.
-    assert!(
-        Descriptor::new([Record {
-            kind: 0x04,
-            value: vec![]
-        }])
-        .is_err()
-    );
-    assert!(Descriptor::new(vec![Record::suite(KeySource::SCHEME_3, Profile::SAP); 2]).is_err());
-    assert!(Descriptor::new([Record::keys(KeySource::SCHEME_3, &off_curve)]).is_err());
-}
-
-#[test]
-fn a_descriptors_keys_open_the_same_channel_as_the_registration() {
-    let (meta, _, scanner, ..) = fixture();
-    let read = descriptor::read(
-        &descriptor::entry(&published(&meta).to_bytes(), "").unwrap(),
-        [published(&meta).to_bytes().as_slice()],
-    )
-    .unwrap();
-    let from_descriptor = read.meta_address().unwrap();
-    let (a, _) = scheme3::open(&from_descriptor, &[0x33; 64]).unwrap();
-    let (b, _) = scheme3::open(&meta, &[0x33; 64]).unwrap();
-    assert_eq!(a.to_bytes(), b.to_bytes());
-    let mut book = ScannerChannels::default();
-    assert_eq!(
-        scheme3::admit(&mut book, &scanner, &a).map(|m| m.counter),
-        Some(0)
     );
 }

@@ -1,16 +1,14 @@
-//! The schemeId 3 key source: every ERC-8441 payment also opens a channel.
+//! ERC-8441 options: a channel from every schemeId 3 payment, and the recipient's opt-in.
 //!
-//! Specified by `spec/ERC-KKKK-erc8441-channel-keys.md`. A bare section number in this module
-//! is that document's.
-//!
-//! In `spec/ARCHITECTURE.md`'s terms this is a key-source profile (B): it gives the pairwise
-//! core ([`crate::pairwise`]) its channel key, and hands the channel to the SAP usage profile
-//! ([`crate::sap`]) through [`SenderChannel::new`] and [`ScannerChannels::open`].
+//! Specified by `spec/ERC-KKKK-erc8441-options.md`, Sections 2 to 6. A bare section number in
+//! this module is that document's; [`crate::blob`] has the blob form, Sections 7 to 11.
 //!
 //! An ERC-8441 sender encapsulates to the recipient's ML-KEM-1024 key and combines the KEM and
-//! ECDH secrets into its payment secret under `"pq-stealth/hybrid-payment/v1"`. This profile
-//! derives the channel key from the same six inputs under `"pq-stealth/pairwise/v1"` (§4).
-//! The schemeId 3 announcement is unchanged, and nothing on chain marks it as an opening.
+//! ECDH secrets into its payment secret under `"pq-stealth/hybrid-payment/v1"`. The channel
+//! option derives a channel key from the same six inputs under `"pq-stealth/pairwise/v1"`
+//! (§4), and hands it to schemeId 5 ([`crate::sap`]) through [`SenderChannel::new`] and
+//! [`ScannerChannels::open`]. The schemeId 3 announcement is unchanged, and nothing on chain
+//! marks it as an opening. A recipient opts in with its schemeId 5 entry ([`Options`], §2).
 //!
 //! The module implements the parts of ERC-8441 an opening needs (its keys, its combiner, its
 //! payment and its match) from ERC-KKKK, which restates them. It is not an ERC-8441
@@ -19,7 +17,7 @@
 //! ```text
 //! sender  : (ct, ss_pq) <- Encaps(ek); ss_ec <- ECDH(esk, viewing_pk_ec).x
 //!           ss_3        <- hybrid_combine("pq-stealth/hybrid-payment/v1", ...)  ERC-8441's
-//!           k_pairwise  <- hybrid_combine("pq-stealth/pairwise/v1", ...)        this profile
+//!           k_pairwise  <- hybrid_combine("pq-stealth/pairwise/v1", ...)        the channel option
 //!           announce(3, address(ss_3), epk || ct, view_tag(ss_3)); memos from counter 1
 //! scanner : ss_3 as ERC-8441; view tag, then address; on a match, open k_pairwise
 //! ```
@@ -30,11 +28,9 @@ use pqsa_kem::{Kem, MlKem1024};
 use sha3::{Digest, Sha3_256};
 use zeroize::Zeroizing;
 
-use crate::sap::{
-    Master, Match, ScannerChannels, SenderChannel, Stream, stealth_address_of, view_tag_of,
-};
+use crate::sap::{Master, Match, ScannerChannels, SenderChannel, stealth_address_of, view_tag_of};
 
-/// The base scheme this profile opens channels from: ERC-8441's `schemeId`.
+/// ERC-8441's `schemeId`.
 pub const SCHEME_ID: u64 = 3;
 
 /// Keygen seed length: `spending_seed(32) ‖ viewing_ec_seed(32) ‖ kem_seed(64)`. §3.
@@ -53,7 +49,7 @@ pub const EPHEMERAL_PUB_KEY_BYTES: usize = 33 + MlKem1024::CT_BYTES;
 /// ERC-8441's payment-secret domain separator. §4.
 pub const DS_PAYMENT: &[u8] = b"pq-stealth/hybrid-payment/v1";
 
-/// This profile's channel-key domain separator. §4. Differs from [`DS_PAYMENT`], so the
+/// The channel option's channel-key domain separator. §4. Differs from [`DS_PAYMENT`], so the
 /// schemeId 3 payment secret and the channel key are never derivable from one another.
 pub const DS_CHANNEL: &[u8] = b"pq-stealth/pairwise/v1";
 
@@ -61,6 +57,57 @@ pub const DS_CHANNEL: &[u8] = b"pq-stealth/pairwise/v1";
 /// offset is out of range, each with probability about 2⁻¹²⁸, so running out means the RNG is
 /// broken.
 const RANDOM_DRAWS: usize = 64;
+
+// ------------------------------------------------------------------------------------------
+// The options entry, §2
+// ------------------------------------------------------------------------------------------
+
+/// The options-entry bit for the channel option: the recipient opens a channel from every
+/// schemeId 3 payment it matches, and scans schemeId 5 memos on it. §2.
+pub const OPTION_CHANNEL: u8 = 0x01;
+/// The options-entry bit for the blob option: the recipient reads schemeId 3 payments in the
+/// blob form ([`crate::blob`]). §2.
+pub const OPTION_BLOB: u8 = 0x02;
+
+/// What a recipient opts into with its options entry, `registerKeys(5, entry)`. §2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Options {
+    /// [`OPTION_CHANNEL`]: memos may be sent on the channels this recipient's schemeId 3
+    /// payments open.
+    pub channel: bool,
+    /// [`OPTION_BLOB`]: this recipient may be paid in the blob form.
+    pub blob: bool,
+}
+
+impl Options {
+    /// Read a recipient's schemeId 5 entry. One byte gives its two bits, and other bits are
+    /// ignored; an entry of any other length, empty included, opts into nothing. §2.
+    #[must_use]
+    pub fn read(entry: &[u8]) -> Self {
+        match entry {
+            [byte] => Self {
+                channel: byte & OPTION_CHANNEL != 0,
+                blob: byte & OPTION_BLOB != 0,
+            },
+            _ => Self::default(),
+        }
+    }
+
+    /// The one-byte entry to register with ERC-6538 `registerKeys(5, entry)`. §2.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Malformed`] if no option is set: a recipient that takes neither registers
+    /// nothing, or clears its entry.
+    pub fn entry(self) -> Result<Vec<u8>, Error> {
+        let byte =
+            if self.channel { OPTION_CHANNEL } else { 0 } | if self.blob { OPTION_BLOB } else { 0 };
+        if byte == 0 {
+            return Err(Error::Malformed);
+        }
+        Ok(vec![byte])
+    }
+}
 
 // ------------------------------------------------------------------------------------------
 // Keys, §3: ERC-8441's
@@ -327,7 +374,7 @@ pub fn channel_key(
 // The opening, §5 and §6
 // ------------------------------------------------------------------------------------------
 
-/// A schemeId 3 payment, which under this profile also opens a channel. ERC-8441's
+/// A schemeId 3 payment, which under the channel option also opens a channel. ERC-8441's
 /// announcement, unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opening {
@@ -505,7 +552,7 @@ pub fn admit(book: &mut ScannerChannels, scanner: &Scanner, opening: &Opening) -
 /// §6 without the book: match ERC-8441's payment and, on a match, derive its channel key.
 /// Opens nothing and reports nothing; [`admit`] is this, then [`ScannerChannels::open`].
 ///
-/// For deciding whether data delivered for an opening authenticates (ERC-PPPP §7), as
+/// For deciding whether data delivered for an opening authenticates (§11), as
 /// [`crate::blob::UnresolvedOpenings`] does, apart from whether its channel is already open.
 pub fn authenticate(scanner: &Scanner, opening: &Opening) -> Option<Match> {
     let ss_ec = pqsa_ec::ecdh(&scanner.viewing_ec_seed, &opening.epk).ok()?;
@@ -545,7 +592,6 @@ pub(crate) fn match_secrets(
         stealth_address,
         shared_secret: ss_3,
         counter: 0,
-        stream: Stream::Payment,
         channel_key,
     })
 }

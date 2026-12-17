@@ -83,7 +83,7 @@ def synthetic() -> dict:
             "contract_address": "0x55649E01B5Df198D18D95b5cc5051630cfD45564",
             "contract_code_sha256": "97b1a2b6e83d4d2d1184c28bfafe24df2463fcaec94e655b2b56ba5fc52a1b17",
         },
-        "fixture": {"name": "scheme5-demo-v3", "sha256": "0" * 64},
+        "fixture": {"name": "scheme5-demo-v4", "sha256": "0" * 64},
         "results": cases,
         "diagnostics": diagnostics,
     }
@@ -103,7 +103,7 @@ def supporting_artifacts(
             "contract_address": "0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538",
             "contract_code_sha256": "aacd1016938b107361de63f20c358350de9f78fa6033b7727853f0229c94b82f",
         },
-        "fixture": {"name": "scheme5-demo-v3", "sha256": fixture_sha256},
+        "fixture": {"name": "scheme5-demo-v4", "sha256": fixture_sha256},
         "results": [
             {
                 "name": "classical_upper_bound",
@@ -149,7 +149,7 @@ def supporting_artifacts(
             "announcer_code_sha256": "97b1a2b6e83d4d2d1184c28bfafe24df2463fcaec94e655b2b56ba5fc52a1b17",
         },
         "fixture": {
-            "name": "scheme5-demo-v3",
+            "name": "scheme5-demo-v4",
             "sha256": fixture_sha256,
         },
         "results": [
